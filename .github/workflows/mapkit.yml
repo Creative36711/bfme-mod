@@ -21,13 +21,19 @@ jobs:
         run: python tools/mapini/tests/test_faction_patch.py
       - name: unit tests (map edit)
         run: python tools/agent/tests/test_mapedit.py
+      - name: bridge has no project mentions
+        run: |
+          if grep -rin 'bfme\|lotrbfme\|rotwk' bridge/ --include='*.ps1' --include='*.bat'; then
+            echo 'мост не должен знать о проектах'; exit 1
+          fi
+          echo 'ok: bridge/ чист'
       - name: powershell parses cleanly
         run: |
           pip install --quiet tree_sitter tree_sitter_powershell
-          python tools/agent/pscheck.py agent/bfme-agent.ps1
+          python tools/agent/pscheck.py bridge/bridge.ps1 projects/bfme/project.ps1
       - name: manifests and tasks are valid json
         run: |
-          for f in maps/*/*.manifest.json agent/cmd/*.json; do
+          for f in maps/*/*.manifest.json projects/*/cmd/*.json bridge/cmd/*.json; do
             [ -f "$f" ] && python -c "import json,sys; json.load(open(sys.argv[1]))" "$f" && echo "ok $f"
           done
           python -c "import sys; sys.path.insert(0, 'tools/mapini'); from sageini.manifest import load_manifest, validate_manifest; m = load_manifest('maps/helms-deep/isengard.manifest.json'); bad = validate_manifest(m); print('manifest ok' if not bad else bad); raise SystemExit(1 if bad else 0)"

@@ -1,7 +1,7 @@
 -- ============================================================================
--- BFME map toolchain — канал агента (Supabase / Postgres)
+-- Desktop Bridge — канал агента (Supabase / Postgres)
 -- ============================================================================
--- УЖЕ ПРИМЕНЕНО к проекту bfme-bridge (ref exkecvzxmlqkerrgngfp, eu-central-1),
+-- УЖЕ ПРИМЕНЕНО к проекту bridge (ref exkecvzxmlqkerrgngfp, eu-central-1),
 -- миграция `agent_channel_functions`. Этот файл — документация и способ
 -- пересоздать канал на чистом проекте.
 --
@@ -9,7 +9,7 @@
 --   * в публичном репозитории лежит только publishable/anon ключ
 --     (config/supabase.public.json) — он не читает данные;
 --   * права даёт токен агента: генерируется на ПК, в базе хранится только
---     sha256 (agent_host_tokens), сам токен лежит в %USERPROFILE%\bfme-agent\agent.token;
+--     sha256 (agent_host_tokens), сам токен лежит в %USERPROFILE%\desktop-bridge\channel.token;
 --   * функции SECURITY DEFINER проверяют токен и работают с таблицами сами,
 --     таблицы закрыты RLS (никаких anon-политик на запись);
 --   * регистрация нового ПК — agent_enroll: заголовок x-agent-enroll + один
@@ -58,7 +58,7 @@ returns boolean language plpgsql security definer set search_path = public, exte
 declare
     taken boolean;
 begin
-    if coalesce(current_setting('request.headers', true)::json->>'x-agent-enroll', '') <> 'bfme-2026' then
+    if coalesce(current_setting('request.headers', true)::json->>'x-agent-enroll', '') <> 'desktop-bridge-2026' then
         return false;
     end if;
     select exists (select 1 from agent_host_tokens where host = p_host and token_sha256 <> p_token_sha) into taken;
@@ -75,10 +75,10 @@ create or replace function agent_hello(p_token text, p_host text, p_os text, p_r
 returns boolean language plpgsql security definer set search_path = public, extensions as $$
 begin
     if not agent_authorize(p_token) then return false; end if;
-    insert into agent_hosts (hostname, os, installed, bfme_root, map_dir, map_size, agent_mode, agent_version, last_seen)
+    insert into agent_hosts (hostname, os, installed, root_dir, map_dir, map_size, agent_mode, agent_version, last_seen)
     values (p_host, p_os, true, p_root, p_map_dir, p_map_size, p_mode, p_version, now())
     on conflict (hostname) do update set
-        os = excluded.os, installed = true, bfme_root = excluded.bfme_root,
+        os = excluded.os, installed = true, root_dir = excluded.root_dir,
         map_dir = excluded.map_dir, map_size = excluded.map_size,
         agent_mode = excluded.agent_mode, agent_version = excluded.agent_version,
         last_seen = now();

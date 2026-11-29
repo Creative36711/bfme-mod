@@ -1,13 +1,12 @@
-@echo off
+﻿@echo off
 chcp 65001 >nul
-title BFME map bridge - setup
-set "AGENT="
-for %%D in ("%USERPROFILE%\bfme-mod" "C:\Projects\bfme-mod" "%~dp0") do if not defined AGENT if exist "%%~D\agent\bfme-agent.ps1" set "AGENT=%%~D\agent\bfme-agent.ps1"
-if not defined AGENT (
-    echo   Agent files not found next to this .bat.
-    echo   Run install.bat instead - it downloads everything and starts setup.
-    pause
-    exit /b 1
-)
-powershell -NoProfile -ExecutionPolicy Bypass -File "%AGENT%" setup
+title BFME map (project setup)
+echo.
+echo   BFME map - setup
+echo   ===============
+echo.
+echo   This is a project on top of Desktop Bridge.
+echo   It will set up the bridge itself (once) and then pick the map folder.
+echo.
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $root=(Resolve-Path '%~dp0').Path; $bridge=Join-Path $root 'bridge\bridge.ps1'; if (-not (Test-Path (Join-Path $env:USERPROFILE 'desktop-bridge\config.json'))) { & powershell -NoProfile -ExecutionPolicy Bypass -File $bridge prepare; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }; & powershell -NoProfile -ExecutionPolicy Bypass -File $bridge setup"
 if errorlevel 1 pause

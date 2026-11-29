@@ -1,0 +1,19 @@
+{
+  "_note": "Как выглядит %USERPROFILE%\\desktop-bridge\\config.json. Сам файл не коммитится: в нём токены. Мост без проектов работает только с шагами ps/python/exec/download/file/pull/update.",
+  "bridge": "Desktop Bridge",
+  "version": "2026-11-30.1",
+  "repo": "owner/name",
+  "repo_dir": "C:\\Projects\\bfme-mod",
+  "github_token": "",
+  "supabase": { "url": "https://<ref>.supabase.co", "key": "<publishable key>", "mode": "agent-token" },
+  "channel_token": "",
+  "plugins": ["bfme"],
+  "projects": {
+    "bfme": {
+      "dir": "projects/bfme",
+      "map_dir": "C:\\Users\\<you>\\AppData\\Roaming\\My Rise of the Witch-king Files\\Maps\\helms deep ai",
+      "game_exe": "C:\\RotWK\\lotrbfme2ep1.exe"
+    }
+  },
+  "poll_seconds": 5
+}

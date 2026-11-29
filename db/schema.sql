@@ -1,11 +1,11 @@
 -- ============================================================================
--- BFME map toolchain — bridge schema (Supabase / Postgres)
+-- Desktop Bridge — schema (Supabase / Postgres)
 -- ============================================================================
 -- Транспорт по умолчанию сейчас — GitHub (agent/cmd + agent/results).
 -- Эта схема нужна, как только Supabase-коннектор оживёт: он даст нормальный
 -- двусторонний канал без кэша CDN и без коммитов на каждый чих.
 --
--- УЖЕ ПРИМЕНЕНО к проекту bfme-bridge (ref exkecvzxmlqkerrgngfp, eu-central-1).
+-- УЖЕ ПРИМЕНЕНО к проекту bridge (ref exkecvzxmlqkerrgngfp, eu-central-1).
 -- Этот файл — документация и способ пересоздать схему на чистом проекте:
 -- create_migration / execute_query в коннекторе Supabase либо psql -f db/schema.sql.
 -- ============================================================================
@@ -18,8 +18,8 @@ create table if not exists agent_hosts (
     hostname      text not null unique,
     os            text,
     agent_version text,
-    installed     boolean not null default false,   -- BFME2 найден и тулчейн готов
-    bfme_root     text,
+    installed     boolean not null default false,   -- мост настроен и канал живой
+    root_dir      text,
     notes         text,
     first_seen    timestamptz not null default now(),
     last_seen     timestamptz not null default now()

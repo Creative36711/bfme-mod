@@ -140,14 +140,14 @@ def test_lint_reports_unbalanced(tmpdir):
 
 def test_powershell_and_python_agree(tmpdir):
     """Ключевая проверка: PS-функция Set-MapValue и python-версия дают один файл."""
-    ps = open(os.path.join(HERE, '..', '..', '..', 'agent', 'bfme-agent.ps1'),
+    ps = open(os.path.join(HERE, '..', '..', '..', 'projects', 'bfme', 'project.ps1'),
               'rb').read()
     assert ps.startswith(b'\xef\xbb\xbf'), 'ps1 должен быть с UTF-8 BOM'
     text = ps[3:].decode('utf-8')
     assert 'function Set-MapValue' in text
     assert 'function Get-BlockSpan' in text
     assert 'function Invoke-GameBuild' in text
-    assert 'function Install-AgentTask' in text
+    assert 'function Invoke-ProjectStep' in text
     assert '\r\n' in text, 'ps1 должен быть в CRLF'
 
 

@@ -6,3 +6,6 @@ __pycache__/
 *.pyc
 .venv/
 config/supabase.json
+config/channel.token
+bridge/results/
+bridge/files/
