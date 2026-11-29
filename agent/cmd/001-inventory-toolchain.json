@@ -1,0 +1,18 @@
+{
+  "id": "001-inventory-toolchain",
+  "note": "Инвентаризация: где стоит BFME2, что есть из тулчейна, окружение python/git. Только чтение, ничего не ставит.",
+  "steps": [
+    {
+      "action": "ps",
+      "code": "$c = @('C:\\Program Files (x86)\\Electronic Arts\\The Battle for Middle-earth(tm) II','C:\\Program Files (x86)\\EA GAMES\\The Battle for Middle-earth(tm) II','C:\\Program Files\\Electronic Arts\\The Battle for Middle-earth(tm) II','D:\\Games','C:\\Games'); foreach ($p in $c) { if (Test-Path $p) { 'FOUND ' + $p } }; Get-ChildItem 'C:\\','D:\\' -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'bfme|battle|ea games|games' } | Select-Object -ExpandProperty FullName"
+    },
+    {
+      "action": "ps",
+      "code": "$paths = @('C:\\Program Files (x86)\\Electronic Arts\\The Battle for Middle-earth(tm) II','C:\\Program Files (x86)\\EA GAMES\\The Battle for Middle-earth(tm) II'); foreach ($p in $paths) { if (Test-Path $p) { Get-ChildItem $p -Filter *.big -ErrorAction SilentlyContinue | Select-Object Name,Length | Format-Table -AutoSize | Out-String; Get-ChildItem $p -Filter 'WorldBuilder*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name } }"
+    },
+    {
+      "action": "ps",
+      "code": "python --version 2>&1; git --version 2>&1; [Environment]::OSVersion.VersionString; (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB"
+    }
+  ]
+}

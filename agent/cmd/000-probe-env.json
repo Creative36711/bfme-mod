@@ -1,0 +1,10 @@
+{
+  "id": "000-probe-env",
+  "note": "Первая проверка моста: убедиться, что команда дошла и что агент видит своё окружение. Ничего не меняет.",
+  "steps": [
+    {
+      "action": "ps",
+      "code": "$PSVersionTable.PSVersion.ToString(); (Get-CimInstance Win32_OperatingSystem).Caption; $env:COMPUTERNAME"
+    }
+  ]
+}
