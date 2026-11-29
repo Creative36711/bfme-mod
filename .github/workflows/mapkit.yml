@@ -22,9 +22,10 @@ jobs:
       - name: powershell parses cleanly
         run: |
           pip install --quiet tree_sitter tree_sitter_powershell
-          python tools/agent/pscheck.py agent/build-agent.ps1
-      - name: manifests are valid json
+          python tools/agent/pscheck.py agent/bfme-agent.ps1
+      - name: manifests and tasks are valid json
         run: |
-          for f in maps/*/map.manifest.json maps/*/str.manifest.json; do
+          for f in maps/*/*.manifest.json agent/cmd/*.json; do
             [ -f "$f" ] && python -c "import json,sys; json.load(open(sys.argv[1]))" "$f" && echo "ok $f"
           done
+          python -c "import sys; sys.path.insert(0, 'tools/mapini'); from sageini.manifest import load_manifest, validate_manifest; m = load_manifest('maps/helms-deep/isengard.manifest.json'); bad = validate_manifest(m); print('manifest ok' if not bad else bad); raise SystemExit(1 if bad else 0)"
