@@ -34,10 +34,11 @@ create table if not exists tasks (
     steps        jsonb not null default '[]'::jsonb,
     target_host  text,                             -- null = любой агент
     status       text not null default 'queued'
-                 check (status in ('queued','claimed','running','done','failed','cancelled')),
+                 check (status in ('queued','claimed','running','ok','error','rejected','done','failed','cancelled')),
     claimed_by   text,
     claimed_at   timestamptz,
-    attempts     int not null default 0
+    attempts     int not null default 0,
+    result       jsonb                              -- отчёт агента целиком
 );
 
 create index if not exists tasks_queue_idx on tasks (status, created_at);
@@ -91,7 +92,7 @@ as $$
 $$;
 
 -- Захват задачи по хосту -------------------------------------------------------------
-grant execute on function claim_task(text) to service_role;
+grant execute on function claim_task(text) to anon, authenticated, service_role;
 
 -- RLS: всё закрыто, доступ только сервисным ключом агента --------------------------
 alter table agent_hosts   enable row level security;
@@ -99,6 +100,11 @@ alter table tasks         enable row level security;
 alter table task_results  enable row level security;
 alter table map_artifacts enable row level security;
 
--- Осознанно НЕ создаём anon-политик: в публичный репозиторий попадут скрипты,
--- но никогда — ключи. Агент использует service_role через переменную окружения
--- BFME_SUPABASE_KEY на твоей машине.
+-- Осознанно НЕ создаём anon-политик на таблицы: в публичный репозиторий попадут
+-- скрипты, но никогда — ключи. Агент ходит с ключом из config.json (папка профиля,
+-- ACL только на пользователя). Ключ anon политик не имеет и таблицы не читает,
+-- поэтому в config.json нужен именно secret/service-role ключ.
+--
+-- Задачи можно ставить прямо из песочницы (SQL через коннектор Supabase):
+--   insert into tasks (kind, title, steps) values ('probe', 'ping', '[{"action":"lint"}]'::jsonb);
+-- Агент забирает queued, ставит claimed, затем пишет status ok|error|rejected и result.
