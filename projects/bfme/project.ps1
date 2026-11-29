@@ -1,11 +1,13 @@
-﻿#Requires -Version 5.1
+﻿$script:BfmeSettings = $null
+
 <#
-    project.ps1 — расширение моста для проекта BFME (карта helms deep ai).
+    Модуль проекта BFME для моста (Desktop Bridge).
 
-    Мост про BFME ничего не знает: он лишь вызывает Invoke-ProjectStep для
-    действий, которые этот файл объявил (map_set, map_token, map_read, lint, build).
+    Мост про BFME ничего не знает: он вызывает точки входа ниже. Проект, в свою
+    очередь, получает от моста общие функции: Reply, Get-PluginDir, Invoke-GitHub,
+    Write-StepLog.
 
-    Настройки проекта лежат в config.json моста, в разделе projects.bfme:
+    Настройки проекта лежат в config.json моста, раздел projects.bfme:
 
         "projects": {
           "bfme": {
@@ -15,10 +17,47 @@
           }
         }
 
-    map.ini/map.str игры читаются и пишутся в кодировке 1251 — так их понимает движок.
+    map.ini/map.str читаются и пишутся в кодировке 1251 — так их понимает движок.
 #>
 
-$script:BfmeSettings = $null
+# --- функции моста -----------------------------------------------------------
+# Мост передаёт ссылки на свои функции при загрузке проекта: внутри своего модуля
+# проект их не видит, а дублировать логику (например, формат ответа) не нужно.
+
+$script:Api = @{}
+
+function Bridge-UseApi {
+    param($Api)
+    $script:Api = $Api
+}
+
+function Reply {
+    param([string]$Status = 'ok', [string]$Output = '', $Extra = $null)
+    if (${script:Api}['Reply']) { return (& ${script:Api}['Reply'] $Status $Output $Extra) }
+    return @{ status = $Status; output = $Output }
+}
+
+function Get-PluginDir {
+    param($Plugin)
+    if (${script:Api}['Get-PluginDir']) { return (& ${script:Api}['Get-PluginDir'] $Plugin) }
+    return $script:BfmeSettings['dir']
+}
+
+function Write-StepLog {
+    param([string]$Id, [string]$Message, [string]$Dir = '')
+    if (${script:Api}['Write-StepLog']) { & ${script:Api}['Write-StepLog'] $Id $Message $Dir }
+}
+
+function Invoke-GitHub {
+    param([string]$Method = 'GET', [string]$Path = '', $Body)
+    if (${script:Api}['Invoke-GitHub']) { return (& ${script:Api}['Invoke-GitHub'] $Method $Path $Body) }
+    throw 'мост не передал Invoke-GitHub'
+}
+
+function Get-RepoDir {
+    if (${script:Api}['Get-RepoDir']) { return (& ${script:Api}['Get-RepoDir']) }
+    return ''
+}
 
 function Set-ProjectSettings {
     param($Settings)
@@ -392,32 +431,61 @@ function Invoke-ProjectStep {
     }
 }
 
-# то, что читает мост при загрузке плагина
-return @{
-    name      = 'BFME map (helms deep ai)'
-    actions   = @('map_set', 'map_token', 'map_read', 'lint', 'build')
-    invoke    = { param($Step) Invoke-ProjectStep $Step }
-    # что осталось от прежней версии моста (до разделения на bridge/ + projects/):
-    # эти задачи планировщика ссылаются на удалённый файл и не должны пережить setup
-    legacy    = @{}
-    configure = { param($s) Set-ProjectSettings $s }
-    setup     = {
-        param($settings)
-        Set-ProjectSettings $settings
-        # setup проекта: спрашиваем папку карты, мост запишет её в свой config.json
-        $mapDir = ''
-        if ($settings -and $settings.map_dir) { $mapDir = [string]$settings.map_dir }
-        if (-not $mapDir) { $mapDir = (Join-Path $env:APPDATA 'My Rise of the Witch-king Files\Maps\helms deep ai') }
-        $answer = Read-Host "  папка карты (Enter = $mapDir)"
-        if (-not [string]::IsNullOrWhiteSpace($answer)) { $mapDir = $answer.Trim() }
-        foreach ($f in @('map.ini', 'map.str')) {
-            if (Test-Path (Join-Path $mapDir $f)) { Write-Host "  [ok]  $f найден" -ForegroundColor Green }
-            else { Write-Host "  [!]   нет $f в папке" -ForegroundColor Yellow }
+# --- точки входа, которые вызывает мост -------------------------------------
+
+function Get-ProjectManifest {
+    return @{
+        name    = 'BFME map (helms deep ai)'
+        actions = @('map_set', 'map_token', 'map_read', 'lint', 'build')
+        # что осталось от прежней версии моста (до разделения на bridge/ + projects/)
+        legacy  = @{
+            tasks     = @('BFME map bridge agent', 'BFME map bridge agent watchdog')
+            processes = @('bfme-agent\.ps1')
         }
-        $exe = 'C:\RotWK\lotrbfme2ep1.exe'
-        if ($settings -and $settings.game_exe) { $exe = [string]$settings.game_exe }
-        if (Test-Path $exe) { Write-Host "  [ok]  игра: $exe" -ForegroundColor Green }
-        else { Write-Host "  [!]   нет $exe" -ForegroundColor Yellow }
-        return @{ map_dir = $mapDir; game_exe = $exe }
+        # наши настройки, которые можно взять из конфига прошлой версии моста:
+        # имя у нас -> имя там
+        legacy_config = @{
+            map_dir  = 'map_dir'
+            game_exe = 'game_exe'
+        }
     }
 }
+
+function Initialize-Project {
+    <# Мост отдаёт настройки; недостающее берём из конфига прошлой версии моста
+       (мост сам находит его и подставляет значения по описанию legacy_config). #>
+    param($Settings)
+    $merged = @{}
+    if ($Settings) { foreach ($k in $Settings.Keys) { $merged[$k] = $Settings[$k] } }
+    $old = $script:Api['Legacy-Config']
+    if ($old) {
+        $map = (Get-ProjectManifest).legacy_config
+        foreach ($mine in @($map.Keys)) {
+            $theirs = $map[$mine]
+            if (-not $merged[$mine] -and $old.$theirs) { $merged[$mine] = [string]$old.$theirs }
+        }
+    }
+    Set-ProjectSettings $merged
+}
+
+function Invoke-ProjectSetup {
+    <# setup проекта: спрашиваем папку карты, мост запишет её в свой config.json #>
+    param($Settings)
+    Set-ProjectSettings $Settings
+    $mapDir = ''
+    if ($Settings -and $Settings['map_dir']) { $mapDir = [string]$Settings['map_dir'] }
+    if (-not $mapDir) { $mapDir = (Join-Path $env:APPDATA 'My Rise of the Witch-king Files\Maps\helms deep ai') }
+    $answer = Read-Host "  папка карты (Enter = $mapDir)"
+    if (-not [string]::IsNullOrWhiteSpace($answer)) { $mapDir = $answer.Trim() }
+    foreach ($f in @('map.ini', 'map.str')) {
+        if (Test-Path (Join-Path $mapDir $f)) { Write-Host "  [ok]  $f найден" -ForegroundColor Green }
+        else { Write-Host "  [!]   нет $f в папке" -ForegroundColor Yellow }
+    }
+    $exe = 'C:\RotWK\lotrbfme2ep1.exe'
+    if ($Settings -and $Settings['game_exe']) { $exe = [string]$Settings['game_exe'] }
+    if (Test-Path $exe) { Write-Host "  [ok]  игра: $exe" -ForegroundColor Green }
+    else { Write-Host "  [!]   нет $exe" -ForegroundColor Yellow }
+    return @{ map_dir = $mapDir; game_exe = $exe }
+}
+
+Export-ModuleMember -Function @('Bridge-UseApi', 'Get-ProjectManifest', 'Get-ProjectSettings', 'Initialize-Project', 'Invoke-ProjectSetup', 'Invoke-ProjectStep')
