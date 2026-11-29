@@ -2,7 +2,7 @@
 """Проверка синтаксиса PowerShell без Windows (tree-sitter).
 
     pip install tree_sitter tree_sitter_powershell
-    python tools/agent/pscheck.py agent/bfme-agent.ps1
+    python tools/agent/pscheck.py bridge/bridge.ps1 projects/bfme/project.ps1
 
 Дополнительно требует UTF-8 BOM в .ps1 — иначе PowerShell 5.1 читает файл как
 ANSI и кириллица в строках ломает парсер (ровно та ошибка, что мы поймали).
