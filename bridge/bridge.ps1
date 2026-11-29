@@ -790,6 +790,31 @@ function Install-Watchdog {
         -Settings $watchSettings -Principal $principal -Description 'Desktop Bridge: restart the agent while the window is open' -Force | Out-Null
 }
 
+function Remove-Legacy {
+    <# Уборка прошлых версий: проект (или сам мост) может объявить, что осталось
+       снять - задачи планировщика по имени и процессы по шаблону командной строки.
+       Мост не знает, чьи это имена: приходит списком. #>
+    param([string[]]$Tasks = @(), [string[]]$ProcessPatterns = @())
+
+    foreach ($name in $Tasks) {
+        try {
+            $t = Get-ScheduledTask -TaskName $name -ErrorAction Stop
+            Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction Stop
+            Log ("снята старая задача планировщика: " + $name) 'warn'
+        } catch { }
+    }
+    $killed = 0
+    foreach ($pattern in $ProcessPatterns) {
+        if (-not $pattern) { continue }
+        foreach ($proc in @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.CommandLine -and $_.CommandLine -match $pattern })) {
+            try { Stop-Process -Id $proc.ProcessId -Force; $killed++ } catch { }
+        }
+    }
+    if ($killed -gt 0) { Log ("остановлено старых процессов: {0}" -f $killed) 'warn' }
+    return $killed
+}
+
 function Uninstall-Watchdog {
     try {
         $t = Get-ScheduledTask -TaskName $WatchdogTag -ErrorAction Stop
@@ -908,6 +933,45 @@ function Mode-Setup {
 
     $killed = Stop-BridgeProcesses
     if ($killed -gt 0) { Say ("  прошлая сессия остановлена (процессов: {0})" -f $killed) 'DarkGray'; Start-Sleep -Milliseconds 800 }
+
+    # прошлые версии моста: снимаем то, что объявили проекты и config.json
+    $legacyTasks = @()
+    $legacyProcs = @()
+    if ($cfgOld -and $cfgOld.legacy) {
+        if ($cfgOld.legacy.tasks) { $legacyTasks += @($cfgOld.legacy.tasks) }
+        if ($cfgOld.legacy.processes) { $legacyProcs += @($cfgOld.legacy.processes) }
+    }
+    # legacy объявляют сами проекты - спрашиваем их напрямую
+    foreach ($p in @(Import-Plugins -Root $RepoDir)) {
+        if ($p.legacy) {
+            if ($p.legacy.tasks) { $legacyTasks += @($p.legacy.tasks) }
+            if ($p.legacy.processes) { $legacyProcs += @($p.legacy.processes) }
+        }
+    }
+    if ($cfgOld -and $cfgOld.projects) {
+        foreach ($pr in $cfgOld.projects.PSObject.Properties) {
+            if ($pr.Value -and $pr.Value.legacy) {
+                if ($pr.Value.legacy.tasks) { $legacyTasks += @($pr.Value.legacy.tasks) }
+                if ($pr.Value.legacy.processes) { $legacyProcs += @($pr.Value.legacy.processes) }
+            }
+        }
+    }
+    if ($legacyTasks.Count -gt 0 -or $legacyProcs.Count -gt 0) {
+        # задачи снимаем по именам, которые объявили проекты; процессы старой версии
+        # гасим до того, как поднять новую (иначе два агента будут драться за канал)
+        $gone = Remove-Legacy -Tasks $legacyTasks -ProcessPatterns $legacyProcs
+        if ($gone -gt 0 -or $legacyTasks.Count -gt 0) { Ok 'прошлые версии сняты (задачи планировщика, процессы)' }
+    }
+    if ($cfgOld -and $cfgOld.projects) {
+        # в конфиге старые ключи больше не нужны: уборка теперь объявляется проектом
+        $clean = @{}
+        foreach ($pr in $cfgOld.projects.PSObject.Properties) {
+            $keep = @{}
+            $pr.Value.PSObject.Properties | ForEach-Object { if ($_.Name -ne 'legacy') { $keep[$_.Name] = $_.Value } }
+            $clean[$pr.Name] = $keep
+        }
+        $projects = $clean
+    }
 
     if (-not $NoInstallTask) {
         try { Uninstall-Watchdog | Out-Null } catch { }
