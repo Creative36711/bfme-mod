@@ -46,6 +46,11 @@ def write_text(path: str, text: str) -> int:
     return len(data)
 
 
+def write_text_helper(path: str, text: str) -> int:
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+    return write_text(path, text)
+
+
 def backup(path: str, keep: int = 10) -> str | None:
     if not os.path.isfile(path):
         return None
@@ -263,27 +268,88 @@ def cmd_import(args) -> int:
 
 
 # ---------------------------------------------------------------- catalogue --
-def cmd_catalogue(args) -> int:
-    """Собрать список объектов/оружий игры из распакованных ini (для линта)."""
-    roots = [args.game_dir]
-    extracted = os.path.join(args.game_dir, 'extracted')
-    for cand in ('data/ini', 'ini', 'data'):
-        p = os.path.join(extracted, cand)
-        if os.path.isdir(p):
-            roots.append(p)
+def iter_ini_sources(game_dir: str):
+    """Все INI: сначала из распакованной папки, потом прямо из .big архивов.
 
+    Читать INI из архивов без распаковки быстрее и не мусорит на диске,
+    поэтому это режим по умолчанию (--from-big / --no-big управляют).
+    """
+    for sub in ('extracted/data/ini', 'extracted/ini', 'extracted/data', 'data/ini', 'ini'):
+        p = os.path.join(game_dir, sub.replace('/', os.sep))
+        if os.path.isdir(p):
+            for dirpath, _d, files in os.walk(p):
+                for fn in files:
+                    if fn.lower().endswith('.ini'):
+                        yield os.path.join(dirpath, fn)
+
+    big_mod = load_big()
+    if big_mod is None:
+        return
+
+    for dirpath, _d, files in os.walk(game_dir):
+        for fn in files:
+            if not fn.lower().endswith('.big'):
+                continue
+            archive = os.path.join(dirpath, fn)
+            try:
+                a = big_mod.BigArchive(archive)
+            except Exception:
+                continue
+            for e in a.entries:
+                if e.ext == 'ini':
+                    yield ('big', archive, e)
+
+
+_BIG_CACHE: dict[str, object] = {}
+
+
+def load_big():
+    """Импорт tools/big/big.py лениво и один раз."""
+    try:
+        import importlib.util
+        big_path = os.path.abspath(os.path.join(HERE, '..', 'big', 'big.py'))
+        if 'bfme_big' in sys.modules:
+            return sys.modules['bfme_big']
+        spec = importlib.util.spec_from_file_location('bfme_big', big_path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules['bfme_big'] = mod      # dataclasses ищет модуль в sys.modules
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:
+        return None
+
+
+def _read_source(source):
+    if isinstance(source, tuple):
+        _tag, archive, entry = source
+        arch = _BIG_CACHE.get(archive)
+        if arch is None:
+            mod = load_big()
+            if mod is None:
+                raise RuntimeError('нет tools/big/big.py')
+            arch = mod.BigArchive(archive)
+            _BIG_CACHE[archive] = arch
+        return arch.read_entry(entry).decode(ENCODING, errors='replace')
+    return read_text(source)
+
+
+def cmd_catalogue(args) -> int:
+    """Собрать каталог объектов/оружий/командсетов игры (для линта и поиска)."""
     found = {'objects': set(), 'weapons': set(), 'commandsets': set(), 'files': 0}
-    for root in roots:
-        for dirpath, _dirnames, filenames in os.walk(root):
-            for fn in filenames:
-                if not fn.lower().endswith('.ini'):
-                    continue
-                found['files'] += 1
-                try:
-                    text = read_text(os.path.join(dirpath, fn))
-                except OSError:
-                    continue
-                for line in text.splitlines():
+    per_source: dict[str, dict] = {}
+
+    for source in iter_ini_sources(args.game_dir):
+        text = None
+        try:
+            text = _read_source(source)
+        except Exception:
+            continue
+        if text is None:
+            continue
+        found['files'] += 1
+        label = source[1] if isinstance(source, tuple) else os.path.basename(source)
+        bag = per_source.setdefault(label, {'objects': 0, 'weapons': 0, 'commandsets': 0})
+        for line in text.splitlines():
                     s = line.strip()
                     if s.startswith(';') or not s:
                         continue
@@ -292,15 +358,16 @@ def cmd_catalogue(args) -> int:
                         continue
                     head = parts[0].lower()
                     if head == 'object':
-                        found['objects'].add(parts[1])
+                        found['objects'].add(parts[1]); bag['objects'] += 1
                     elif head == 'weapon':
-                        found['weapons'].add(parts[1])
+                        found['weapons'].add(parts[1]); bag['weapons'] += 1
                     elif head == 'commandset':
-                        found['commandsets'].add(parts[1])
+                        found['commandsets'].add(parts[1]); bag['commandsets'] += 1
 
     data = {k: sorted(v) for k, v in found.items() if isinstance(v, set)}
     data['files'] = found['files']
     data['source'] = args.game_dir
+    data['per_archive'] = per_source
     os.makedirs(os.path.dirname(args.out) or '.', exist_ok=True)
     with open(args.out, 'w', encoding='utf-8') as fh:
         json.dump(data, fh, ensure_ascii=False, indent=1)
@@ -309,6 +376,170 @@ def cmd_catalogue(args) -> int:
             'commandsets': len(found['commandsets'])})
     return 0
 
+
+
+# ------------------------------------------------------------------ search --
+def _iter_roots(game_dir: str, extra_roots: list[str]):
+    yield from iter_ini_sources(game_dir)
+    for root in extra_roots:
+        if not os.path.isdir(root):
+            continue
+        for dirpath, _d, files in os.walk(root):
+            for fn in files:
+                if fn.lower().endswith(('.ini', '.str')):
+                    yield os.path.join(dirpath, fn)
+
+
+def _source_name(source) -> str:
+    if isinstance(source, tuple):
+        _tag, archive, entry = source
+        return f'{os.path.basename(archive)}::{entry.name}'
+    return source
+
+
+def cmd_search(args) -> int:
+    """Поиск внутри INI/STR игры — в том числе прямо в .big, без распаковки."""
+    import re
+    pattern = re.compile(args.pattern, re.IGNORECASE)
+    hits = []
+    scanned = 0
+    for source in _iter_roots(args.game_dir, args.extra_root or []):
+        if args.grep and args.grep.lower() not in _source_name(source).lower():
+            continue
+        try:
+            text = _read_source(source)
+        except Exception:
+            continue
+        scanned += 1
+        lines = text.splitlines()
+        for i, line in enumerate(lines):
+            if pattern.search(line):
+                ctx_from = max(0, i - args.context)
+                ctx_to = min(len(lines), i + args.context + 1)
+                hits.append({
+                    'file': _source_name(source),
+                    'line': i + 1,
+                    'text': line.rstrip(),
+                    'context': [l.rstrip() for l in lines[ctx_from:ctx_to]],
+                })
+                if len(hits) >= args.limit:
+                    break
+        if len(hits) >= args.limit:
+            break
+
+    out = {'status': 'ok', 'pattern': args.pattern, 'scanned': scanned,
+           'hits': hits, 'truncated': len(hits) >= args.limit}
+    if args.json:
+        jprint(out)
+    else:
+        if not hits:
+            print(f'ничего не найдено ({scanned} файлов просмотрено)')
+        for h in hits:
+            print(f"{h['file']}:{h['line']}: {h['text']}")
+            if args.context and args.json:
+                for c in h['context']:
+                    print(f'        {c}')
+        print(f'--- {len(hits)} совпадений в {scanned} файлах', file=sys.stderr)
+    return 0
+
+
+def cmd_get(args) -> int:
+    """Вытащить конкретные файлы из .big (или с диска) в папку — для чтения."""
+    os.makedirs(args.out, exist_ok=True)
+    import fnmatch
+    norm = lambda v: v.replace('\\', '/').lstrip('/').lower()   # noqa: E731
+    wanted = [norm(w) for w in (args.name or [])]
+    patterns = [norm(p) for p in (args.pattern or [])]
+    saved = []
+
+    for source in _iter_roots(args.game_dir, args.extra_root or []):
+        name = _source_name(source)
+        inner = name.split('::', 1)[1] if '::' in name else os.path.basename(name)
+        low = norm(inner)
+        match = low in wanted or any(fnmatch.fnmatch(low, p) for p in patterns)
+        if not match:
+            continue
+        try:
+            text = _read_source(source)
+        except Exception:
+            continue
+        flavour = name.split('::')[0] if '::' in name else 'loose'
+        dst_dir = os.path.join(args.out, os.path.splitext(os.path.basename(flavour))[0])
+        parts = [p for p in inner.replace('\\', '/').split('/') if p not in ('', '.', '..')]
+        dst = os.path.join(dst_dir, *parts)
+        write_text_helper(dst, text)
+        saved.append(dst)
+
+    jprint({'status': 'ok', 'saved': saved, 'count': len(saved)})
+    return 0 if saved else 1
+
+
+def cmd_batch(args) -> int:
+    """Выполнить набор действий из JSON-файла одной командой агента.
+
+    Формат:
+        {"steps": [
+            {"op": "search",  "pattern": "...", "grep": "object", "extra_root": []},
+            {"op": "get",     "pattern": ["data/ini/object/*.ini"]},
+            {"op": "lint",    "map_dir": "..."},
+            {"op": "catalogue", "out": "data/bfme-catalogue.json"},
+            {"op": "import",  "map_dir": "...", "out": "...", "map_name": "..."}
+        ]}
+
+    Зачем: агент в песочнице шлёт один файл, а не шлейф из десяти команд —
+    меньше коммитов в repo и меньше перезапусков polling-цикла.
+    """
+    if not os.path.isfile(args.file):
+        jprint({'status': 'error', 'message': f'нет файла {args.file}'})
+        return 1
+    with open(args.file, 'r', encoding='utf-8') as fh:
+        spec = json.load(fh)
+
+    results = []
+    code = 0
+    for i, step in enumerate(spec.get('steps', [])):
+        op = step.get('op')
+        argv = []
+        if op == 'search':
+            argv = ['search', '--game-dir', step.get('game_dir', args.game_dir),
+                    '--pattern', step['pattern']]
+            if step.get('grep'):
+                argv += ['--grep', step['grep']]
+            if step.get('limit'):
+                argv += ['--limit', str(step['limit'])]
+            for r in step.get('extra_root', []):
+                argv += ['--extra-root', r]
+        elif op == 'get':
+            argv = ['get', '--game-dir', step.get('game_dir', args.game_dir),
+                    '--out', step['out']]
+            for n in step.get('name', []):
+                argv += ['--name', n]
+            for ptn in step.get('pattern', []):
+                argv += ['--pattern', ptn]
+            for r in step.get('extra_root', []):
+                argv += ['--extra-root', r]
+        elif op == 'lint':
+            argv = ['lint', '--map-dir', step['map_dir']]
+        elif op == 'catalogue':
+            argv = ['catalogue', '--game-dir', step.get('game_dir', args.game_dir),
+                    '--out', step.get('out', 'data/bfme-catalogue.json')]
+        elif op == 'import':
+            argv = ['import', '--map-dir', step['map_dir'], '--out', step['out'],
+                    '--map-name', step.get('map_name', '')]
+        elif op == 'sync':
+            argv = ['sync', '--map-dir', step['map_dir'], '--src', step['src'],
+                    '--map-name', step.get('map_name', '')]
+        else:
+            results.append({'op': op, 'status': 'unknown'})
+            continue
+
+        print(f'--- шаг {i}: {op}', file=sys.stderr)
+        rc = main(argv)
+        results.append({'op': op, 'exit': rc})
+        if rc not in (0, 2):
+            code = rc
+    jprint({'status': 'ok' if code == 0 else 'error', 'steps': results})
+    return code
 
 # ---------------------------------------------------------------- entrypoint --
 def build_parser() -> argparse.ArgumentParser:
@@ -342,7 +573,30 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--copy-raw', action='store_true')
     p.set_defaults(func=cmd_import)
 
-    p = sub.add_parser('catalogue', help='каталог объектов из папки игры')
+    p = sub.add_parser('batch', help='выполнить набор действий из JSON')
+    p.add_argument('--file', required=True)
+    p.add_argument('--game-dir', default='C:\\RotWK')
+    p.set_defaults(func=cmd_batch)
+
+    p = sub.add_parser('search', help='поиск по INI/STR игры, включая .big без распаковки')
+    p.add_argument('--game-dir', required=True)
+    p.add_argument('--pattern', required=True, help='регулярное выражение')
+    p.add_argument('--grep', default='', help='фильтр по имени файла')
+    p.add_argument('--context', type=int, default=0)
+    p.add_argument('--limit', type=int, default=60)
+    p.add_argument('--extra-root', action='append', default=[],
+                   help='доп. папка (например, My Rise of the Witch-king Files)')
+    p.set_defaults(func=cmd_search)
+
+    p = sub.add_parser('get', help='вытащить файл(ы) из .big в папку')
+    p.add_argument('--game-dir', required=True)
+    p.add_argument('--name', action='append', default=[], help='точное имя внутри архива')
+    p.add_argument('--pattern', action='append', default=[], help='маска, например data/ini/object/*.ini')
+    p.add_argument('--out', required=True)
+    p.add_argument('--extra-root', action='append', default=[])
+    p.set_defaults(func=cmd_get)
+
+    p = sub.add_parser('catalogue', help='каталог объектов из папки игры (включая .big)')
     p.add_argument('--game-dir', required=True)
     p.add_argument('--out', default='data/bfme-catalogue.json')
     p.set_defaults(func=cmd_catalogue)

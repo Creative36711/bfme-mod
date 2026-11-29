@@ -36,7 +36,9 @@ sync.bat        ← применить правки из git к карте
 | `agent/` | агент для ПК, установщик, `run.bat` / `sync.bat` |
 | `agent/cmd/` | очередь команд для агента |
 | `maps/helms-deep/` | манифесты карты: `map.manifest.json`, `str.manifest.json` |
-| `tools/mapini/` | `sageini` (парсер/линтер Sage INI) + `mapkit` CLI, 17 тестов |
+| `tools/mapini/` | `sageini` (парсер/линтер Sage INI) + `mapkit` CLI (`sync/import/lint/search/get/catalogue/batch`), 17 тестов |
+| `tools/big/` | чтение и распаковка `.big` без FinalBIG, поиск по INI прямо внутри архивов, 5 тестов |
+| `docs/sage-modules/` | 67 модулей движка с точными полями (сгенерировано из OpenSAGE) |
 | `docs/map-ini.md` | что можно/нельзя в `map.ini`, какие ошибки игра глотает молча |
 | `db/schema.sql` | схема Supabase для журнала задач и артефактов сборки |
 
@@ -50,5 +52,7 @@ sync.bat        ← применить правки из git к карте
 | манифест → map.ini (идемпотентно, с бэкапами) | готов, проверено на копии |
 | Supabase `bfme-bridge` (eu-central-1) | схема создана, канал пока не используется |
 | инвентаризация ПК (папка игры, `.big`) | команда `agent/cmd/001-inventory.json` в очереди |
-| каталог объектов игры из `C:\RotWK` | ждёт распакованных INI (FinalBIG) |
+| чтение `.big` (BIGF/BIG4) без распаковки | готово, 5 тестов |
+| справочник модулей (67 шт.) | готов, `docs/sage-modules/INDEX.md` |
+| каталог объектов и мода Ennorath | ждёт запуска `run.bat` на ПК (команда `004-discover-mod`) |
 | первые правки карты | ждут твоих приоритетов |
