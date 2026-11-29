@@ -1,0 +1,24 @@
+{
+    "kind":  "bfme-agent-result",
+    "id":  "002-pull-files.json",
+    "host":  "DESKTOP-SSQ5QLF",
+    "received_utc":  "2026-11-29T18:27:55.6633160Z",
+    "status":  "ok",
+    "steps":  [
+                  {
+                      "action":  "pull",
+                      "status":  "ok",
+                      "output":  "выгружено: C:\\Users\\Creative\\AppData\\Roaming\\My Rise of the Witch-king Files\\Maps\\helms deep ai\\map.ini"
+                  },
+                  {
+                      "action":  "pull",
+                      "status":  "ok",
+                      "output":  "выгружено: C:\\Users\\Creative\\AppData\\Roaming\\My Rise of the Witch-king Files\\Maps\\helms deep ai\\map.str"
+                  },
+                  {
+                      "action":  "lint",
+                      "status":  "ok",
+                      "output":  "map.ini: 163 строк, блоков Object 2\nmap.str: меток 2\nзамечаний: line 3: лишний End; line 7: лишний End; line 45: лишний End; line 46: лишний End; line 67: лишний End; line 68: лишний End (правку не блокируют)"
+                  }
+              ]
+}
