@@ -1,5 +1,5 @@
 {
-  "_comment": "Скопируй в config/supabase.json и вставь secret-ключ проекта bfme-bridge. После этого агент будет слать heartbeat в Supabase (видно ПК без коммитов). Файл с ключом в git не коммитится.",
-  "url": "https://exkecvzxmlqkerrgngfp.supabase.co",
-  "key": "sb_secret_..."
+  "_note": "Так выглядит канал, если класть ключ локально. Обычно НЕ нужно: в репозитории уже есть config/supabase.public.json (publishable-ключ) и config/agent.token. Этот файл — для своего проекта Supabase: скопируй в config/supabase.json (он в .gitignore).",
+  "url": "https://<project-ref>.supabase.co",
+  "key": "<publishable или secret ключ проекта>"
 }
