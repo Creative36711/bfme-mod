@@ -32,8 +32,16 @@ BLOCK_TYPES = (
 )
 
 BLOCK_TYPE_RE = re.compile(r'^(%s)\s+\S+' % '|'.join(BLOCK_TYPES), re.I)
-# `Behavior = Body ModuleTag_X` — заголовок модуля (два и более слов после =)
-MODULE_HEADER_EQ_RE = re.compile(r'^(Behavior|Draw|ClientBehavior|Weapon|Body|Module)\s*=\s*\S+\s+\S+', re.I)
+# `Behavior = Body ModuleTag_X` — заголовок модуля (после '=' имя + ModuleTag_*)
+MODULE_HEADER_EQ_RE = re.compile(
+    r'^(Behavior|Draw|ClientBehavior|Weapon|Body|Module)\s*=\s*\S+\s+ModuleTag\S*', re.I)
+
+# директивы правки объектов — это НЕ заголовки блоков
+DIRECTIVES = {
+    'removemodule', 'addmodule', 'replacemodule', 'addupgrade', 'removeupgrade',
+    'removeallupgrades', 'addscience', 'removescience', 'addbehavior',
+    'removebehavior', 'replacebehavior', 'removeweapon', 'removeallweapons',
+}
 MODULE_HEADER_RE = re.compile(r'^(Object|Module|Behavior|Draw|Body|Armor|ExperienceLevel|'
                               r'LocomotorSet|WeaponSet|ClientBehavior|Weapon)\s+\S+', re.I)
 MODULE_EQ_RE = re.compile(r'^(Behavior|Draw|ClientBehavior|Weapon)\s*=', re.I)
@@ -91,13 +99,19 @@ def block_span(lines: list[str], name: str, block_type: str = 'Object',
 
 
 def is_block_header(line: str) -> bool:
-    """Строка открывает блок? Учитывает `Object Foo 2` и `Behavior = Body ModuleTag_X`."""
+    """Строка открывает блок? Учитывает `Object Foo 2`, `Behavior = Body ModuleTag_X`
+    и не считает заголовком директивы вида `RemoveModule ModuleTag_X`."""
     t = line.strip()
     if not t or t.startswith(';') or t.startswith('//') or END_RE.match(t):
         return False
     if re.search(r'=(?!=)', t):
         return bool(MODULE_HEADER_EQ_RE.match(t))
-    return bool(re.match(r'^(%s)\s+\S+' % '|'.join(BLOCK_TYPES), t, re.I))
+    words = t.split()
+    if len(words) < 2:
+        return False
+    if words[0].lower() in DIRECTIVES:
+        return False
+    return True
 
 
 def body_indexes(lines: list[str], span: tuple[int, int]) -> list[int]:
