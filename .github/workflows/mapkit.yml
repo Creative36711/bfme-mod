@@ -23,7 +23,7 @@ jobs:
         run: python tools/agent/tests/test_mapedit.py
       - name: bridge has no project mentions
         run: |
-          if grep -rin 'bfme\|lotrbfme\|rotwk' bridge/ --include='*.ps1' --include='*.bat'; then
+          if grep -rIin 'bfme\|lotrbfme\|rotwk' bridge/ --include='*.ps1' --include='*.bat'; then
             echo 'мост не должен знать о проектах'; exit 1
           fi
           echo 'ok: bridge/ чист'

@@ -62,6 +62,8 @@ $script:Repo    = ''
 $script:GitHubToken = ''
 $script:Plugins = @()
 $script:RestartAfterTask = $false
+$script:GitHubWarned = $false
+$script:ChannelToken = ''
 $script:Quiet = $false
 
 # ---------------------------------------------------------------- console ----
@@ -159,6 +161,17 @@ function Get-RemoteRepo {
 }
 
 # ---------------------------------------------------------------- plugins ----
+# функции, которые мост даёт проектам: внутри своего модуля проект их не видит,
+# поэтому пробрасываем ссылки на них в область видимости модуля
+$script:PluginApi = @{
+    'Reply'         = { param($Status, $Output, $Extra) Reply $Status $Output $Extra }
+    'Get-PluginDir' = { param($Plugin) Get-PluginDir $Plugin }
+    'Write-StepLog' = { param($Id, $Message, $Dir) Write-StepLog $Id $Message $Dir }
+    'Invoke-GitHub' = { param($Method, $Path, $Body) Invoke-GitHub -Method $Method -Path $Path -Body $Body }
+    'Get-RepoDir'   = { Get-RepoDirOf }
+    'Legacy-Config' = { Get-LegacyConfig }
+}
+
 function Import-Plugins {
     <# Проект-расширение: projects/<name>/project.ps1. Мост не знает, что внутри;
        проект сам объявляет, какие действия он обрабатывает. #>
@@ -195,10 +208,19 @@ function Import-Plugins {
         if (-not (Test-Path $entry)) { continue }
         $id = Split-Path $d -Leaf
         try {
-            $plugin = & $entry
-            if (-not $plugin) { continue }
-            $plugin | Add-Member -NotePropertyName 'id' -NotePropertyValue $id -Force
-            $plugin | Add-Member -NotePropertyName 'dir' -NotePropertyValue $d -Force
+            # проект грузится как динамический модуль: его функции живут вместе с ним
+            # и не пропадают после чтения файла (иначе scriptblock не находит свои же
+            # функции - ровно на этом падала первая версия плагина)
+            $modName = 'bridge-project-' + $id
+            $existing = Get-Module -Name $modName -ErrorAction SilentlyContinue
+            if ($existing) { Remove-Module $existing -Force -ErrorAction SilentlyContinue }
+            $mod = New-Module -Name $modName -ArgumentList $entry -ScriptBlock {
+                param($Path)
+                . $Path
+            } | Import-Module -PassThru -Force -DisableNameChecking
+            $manifest = & $mod { Get-ProjectManifest }
+            if (-not $manifest) { throw 'Get-ProjectManifest вернул пусто' }
+
             $settings = @{}
             if ($cfg -and $cfg.projects -and $cfg.projects.$id) {
                 $cfg.projects.$id.PSObject.Properties | ForEach-Object { $settings[$_.Name] = $_.Value }
@@ -208,9 +230,20 @@ function Import-Plugins {
             elseif (-not [IO.Path]::IsPathRooted([string]$settings['dir'])) {
                 $settings['dir'] = [string](Join-Path $base ([string]$settings['dir']))
             }
-            $plugin | Add-Member -NotePropertyName 'settings' -NotePropertyValue $settings -Force
-            if ($plugin.configure) { & $plugin.configure $settings }
-            $script:Plugins += $plugin
+            $mod | Add-Member -NotePropertyName 'bridgeSettings' -NotePropertyValue $settings -Force
+            $mod | Add-Member -NotePropertyName 'bridgeId' -NotePropertyValue $id -Force
+            $mod | Add-Member -NotePropertyName 'manifest' -NotePropertyValue $manifest -Force
+            $api = $script:PluginApi
+            & $mod { param($a) Bridge-UseApi $a } $api
+            & $mod { param($s) Initialize-Project $s } $settings
+            # то, что проект попросил взять из прошлого конфига, сохраняем в новый
+            $after = & $mod { Get-ProjectSettings }
+            if ($after) {
+                foreach ($k in $after.Keys) {
+                    if (-not $settings[$k] -and $after[$k]) { $settings[$k] = $after[$k] }
+                }
+            }
+            $script:Plugins += $mod
         } catch {
             Log ("плагин не загрузился: $entry : " + $_.Exception.Message) 'warn'
         }
@@ -220,14 +253,20 @@ function Import-Plugins {
 
 function Get-PluginDir {
     param($Plugin)
-    if ($Plugin -and $Plugin.settings -and $Plugin.settings.dir) { return [string]$Plugin.settings.dir }
-    if ($Plugin) { return $Plugin.dir }
+    if ($Plugin -and $Plugin.bridgeSettings -and $Plugin.bridgeSettings['dir']) { return [string]$Plugin.bridgeSettings['dir'] }
+    if ($Plugin -and $Plugin.ModuleBase) { return $Plugin.ModuleBase }
     return $BridgeRoot
 }
 
-function Get-PluginFor {
+function Invoke-PluginStep {
+    <# Вызов проекта внутри его модуля: так доступны его собственные функции. #>
+    param($Plugin, $Step)
+    return (& $Plugin { param($s) Invoke-ProjectStep $s } $Step)
+}
+
+function Get-PluginById {
     param([string]$Id)
-    foreach ($p in $script:Plugins) { if ($p.id -eq $Id) { return $p } }
+    foreach ($p in $script:Plugins) { if ($p.bridgeId -eq $Id) { return $p } }
     return $null
 }
 
@@ -262,6 +301,8 @@ function Get-JsonBody {
 }
 
 $JsonContentType = 'application/json; charset=utf-8'
+# заголовок само-регистрации: с ним сервер разрешает создать токен для нового ПК
+$EnrollHeader = 'desktop-bridge-2026'
 
 function Invoke-SbRpc {
     <# POST /rest/v1/rpc/<fn> с публичным ключом. Права даёт токен внутри функции. #>
@@ -332,9 +373,32 @@ function Get-Sha256Hex {
     return (-join ($bytes | ForEach-Object { $_.ToString('x2') }))
 }
 
+function Get-LegacyDirs {
+    <# Каталоги прошлых версий моста - из bridge/legacy.json (данные, не код). #>
+    $path = Join-Path $HereDir 'legacy.json'
+    if (-not (Test-Path $path)) { return @() }
+    try {
+        $doc = Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        return @($doc.config_dirs | Where-Object { $_ } | ForEach-Object { Join-Path $env:USERPROFILE $_ })
+    } catch { return @() }
+}
+
+function Get-LegacyConfig {
+    <# Конфиг прошлой версии моста: чтобы токены и пути не спрашивать заново
+       после переезда на новый каталог конфига. #>
+    foreach ($dir in @(Get-LegacyDirs)) {
+        $path = Join-Path $dir 'config.json'
+        if (-not (Test-Path $path)) { continue }
+        try { return (Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { }
+    }
+    return $null
+}
+
 function Get-AgentToken {
-    <# Токен канала. Порядок: конфиг ПК -> config/channel.token в рабочей копии
-       (общий на все ПК, его можно раздать) -> локальный channel.token в профиле. #>
+    <# Токен канала. Порядок: только что созданный в этой сессии -> конфиг ПК ->
+       config/channel.token в рабочей копии (общий, его можно раздать) ->
+       локальный channel.token в профиле -> токен прошлой версии моста. #>
+    if ($script:ChannelToken) { return $script:ChannelToken }
     $c = Load-Config
     if ($c -and $c.channel_token) { return $c.channel_token }
     $shared = Join-Path (Get-RepoDirOf) 'config\channel.token'
@@ -347,6 +411,17 @@ function Get-AgentToken {
         $t = (Get-Content $path -Raw -ErrorAction SilentlyContinue)
         if ($t) { return $t.Trim() }
     }
+    # токен прошлых версий моста
+    foreach ($dir in @(Get-LegacyDirs) + @((Join-Path (Get-RepoDirOf) 'config'))) {
+        foreach ($name in @('channel.token', 'agent.token')) {
+            $old = Join-Path $dir $name
+            if (-not (Test-Path $old)) { continue }
+            $t = (Get-Content $old -Raw -ErrorAction SilentlyContinue)
+            if ($t -and $t.Trim().Length -ge 32) { return $t.Trim() }
+        }
+    }
+    $legacy = Get-LegacyConfig
+    if ($legacy -and $legacy.agent_token) { return [string]$legacy.agent_token }
     return ''
 }
 
@@ -359,11 +434,12 @@ function Install-AgentToken {
     $tok = Get-RandomHex 32
     [IO.File]::WriteAllText($path, $tok, [Text.Encoding]::UTF8)
     try { (Get-Item $path).Attributes = 'Hidden' } catch { }
+    $script:ChannelToken = $tok
     if (-not $Sb) { return $tok }
     $sha = Get-Sha256Hex $tok
     try {
         $ok = Invoke-SbRpc -Sb $Sb -Fn 'agent_enroll' -Body @{ p_token_sha = $sha; p_host = $env:COMPUTERNAME } `
-            -ExtraHeaders @{ 'x-agent-enroll' = 'desktop-bridge-2026' }
+            -ExtraHeaders @{ 'x-agent-enroll' = $EnrollHeader }
         if ($ok) { Log 'канал: локальный токен зарегистрирован' 'ok' }
         else { Log 'канал: само-регистрация отклонена (нужен общий токен в config/)' 'warn' }
     } catch { Log ("регистрация токена: " + $_.Exception.Message) 'warn' }
@@ -522,7 +598,7 @@ function Set-FileFromRepo {
     param($Step)
     $target = $Step.path
     if (-not $target) {
-        $plugin = Get-PluginFor ([string]$Step.project)
+        $plugin = Get-PluginById ([string]$Step.project)
         if ($plugin -and $Step.name) { $target = Join-Path (Get-PluginDir $plugin) $Step.name }
         else { $target = Join-Path (Get-RepoDirOf) $Step.name }
     }
@@ -546,7 +622,7 @@ function Send-FileToRepo {
     param($Step)
     $path = $Step.path
     if (-not $path) {
-        $plugin = Get-PluginFor ([string]$Step.project)
+        $plugin = Get-PluginById ([string]$Step.project)
         if ($plugin -and $Step.name) { $path = Join-Path (Get-PluginDir $plugin) $Step.name }
     }
     if (-not $path -or -not (Test-Path $path)) { return (Reply 'error' "нет файла $path") }
@@ -596,9 +672,9 @@ function Invoke-Step {
 
     # сначала проект: он знает свои действия, мост про них не знает
     foreach ($plugin in $script:Plugins) {
-        if ($plugin.actions -and (@($plugin.actions) -contains $kind)) {
-            try { return (& $plugin.invoke $Step) }
-            catch { return (Reply 'error' ("плагин {0}: {1}" -f $plugin.id, $_.Exception.Message)) }
+        if ($plugin.manifest.actions -and (@($plugin.manifest.actions) -contains $kind)) {
+            try { return (Invoke-PluginStep -Plugin $plugin -Step $Step) }
+            catch { return (Reply 'error' ("проект {0}: {1}" -f $plugin.bridgeId, $_.Exception.Message)) }
         }
     }
 
@@ -752,7 +828,7 @@ function Send-LocalState {
         last_seen = (Get-Date).ToUniversalTime().ToString('o')
         channel = $script:Channel
         root = $BridgeRoot
-        projects = @($script:Plugins | ForEach-Object { $_.id })
+        projects = @($script:Plugins | ForEach-Object { $_.bridgeId })
     }
     ($info | ConvertTo-Json -Depth 5) | Set-Content -Path $SessionFile -Encoding UTF8
 }
@@ -840,10 +916,16 @@ function Mode-Setup {
     if (-not (Test-Path $BridgeHome)) { New-Item -ItemType Directory -Path $BridgeHome -Force | Out-Null }
 
     $cfgOld = Load-Config
+    $legacyCfg = Get-LegacyConfig
     $oldRepo = $null; $oldToken = $null; $oldProjects = $null
     if ($cfgOld) {
         $oldRepo = $cfgOld.repo; $oldToken = $cfgOld.github_token; $oldProjects = $cfgOld.projects
         if ($cfgOld.repo_dir) { $RepoDir = [string]$cfgOld.repo_dir }
+    }
+    # прошлая версия моста: берём из неё то, что уже было настроено
+    if ($legacyCfg) {
+        if (-not $oldToken -and $legacyCfg.github_token) { $oldToken = $legacyCfg.github_token }
+        if (-not $oldRepo -and $legacyCfg.repo) { $oldRepo = $legacyCfg.repo }
     }
     if (-not $RepoDir) { $RepoDir = $BridgeRoot }
     if (-not $script:Repo -and -not $oldRepo) { $script:Repo = Get-RemoteRepo $RepoDir }
@@ -865,16 +947,23 @@ function Mode-Setup {
     $sb = Get-SupabaseCfg
     if ($sb) { Ok ("канал: {0}" -f $sb.url) } else { Warn2 'канал не настроен -> останется только GitHub' }
     $token = Get-AgentToken
-    if (-not $token -and $sb) { $token = Install-AgentToken $sb }
-    if ($token) { Ok 'токен канала есть на этом ПК' }
+    if ($token) { Ok 'токен канала есть на этом ПК (спрашивать не нужно)' }
+    elseif ($sb) {
+        $token = Install-AgentToken $sb
+        if ($token) { Ok 'токен канала создан и сохранён локально' }
+    }
 
-    Say '' 
+    Say ''
     Say '  GitHub (резервный канал, необязательно).' 'DarkGray'
-    Say '  classic token со scope repo: https://github.com/settings/tokens' 'DarkGray'
-    if ($oldToken) { Say '  токен уже сохранён (Enter = оставить)' 'DarkGray' }
-    $sec = Read-Host '  токен' -AsSecureString
+    if ($oldToken) {
+        Ok ('токен GitHub уже сохранён на этом ПК ({0}...{1}), Enter = оставить' -f $oldToken.Substring(0, 4), $oldToken.Substring($oldToken.Length - 4))
+    } else {
+        Say '  classic token со scope repo: https://github.com/settings/tokens' 'DarkGray'
+    }
+    $sec = Read-Host '  токен (Enter = оставить как есть)' -AsSecureString
     $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
     if ([string]::IsNullOrWhiteSpace($plain)) { $plain = $oldToken }
+    if (-not $plain) { Warn2 'токена нет: GitHub-канал выключен, работаем через Supabase' }
     $defaultRepo = if ($script:Repo) { $script:Repo } elseif ($oldRepo) { $oldRepo } else { '' }
     $ghRepo = Ask 'репозиторий owner/name (Enter = оставить как есть)' $defaultRepo
     if (-not $ghRepo) { $ghRepo = $defaultRepo }
@@ -913,15 +1002,14 @@ function Mode-Setup {
     if ($found.Count -gt 0) {
         Head 'проекты'
         foreach ($p in Import-Plugins -Root $RepoDir) {
-            if (-not $p.setup) { continue }
-            Say ("  {0} - {1}" -f $p.id, $p.name) 'White'
+            Say ("  {0} - {1}" -f $p.bridgeId, $p.manifest.name) 'White'
             try {
-                $answer = & $p.setup $projects[$p.id]
+                $answer = & $p { param($s) Invoke-ProjectSetup $s } $projects[$p.bridgeId]
                 if ($answer) {
-                    if (-not $projects.ContainsKey($p.id)) { $projects[$p.id] = @{} }
-                    foreach ($k in $answer.Keys) { $projects[$p.id][$k] = $answer[$k] }
+                    if (-not $projects.ContainsKey($p.bridgeId)) { $projects[$p.bridgeId] = @{} }
+                    foreach ($k in $answer.Keys) { $projects[$p.bridgeId][$k] = $answer[$k] }
                 }
-            } catch { Warn2 ("{0}: {1}" -f $p.id, $_.Exception.Message) }
+            } catch { Warn2 ("{0}: {1}" -f $p.bridgeId, $_.Exception.Message) }
         }
         Save-Config ([ordered]@{
             bridge = $BridgeName; version = $BridgeVersion; repo = $ghRepo; repo_dir = $RepoDir
@@ -943,9 +1031,9 @@ function Mode-Setup {
     }
     # legacy объявляют сами проекты - спрашиваем их напрямую
     foreach ($p in @(Import-Plugins -Root $RepoDir)) {
-        if ($p.legacy) {
-            if ($p.legacy.tasks) { $legacyTasks += @($p.legacy.tasks) }
-            if ($p.legacy.processes) { $legacyProcs += @($p.legacy.processes) }
+        if ($p.manifest.legacy) {
+            if ($p.manifest.legacy.tasks) { $legacyTasks += @($p.manifest.legacy.tasks) }
+            if ($p.manifest.legacy.processes) { $legacyProcs += @($p.manifest.legacy.processes) }
         }
     }
     if ($cfgOld -and $cfgOld.projects) {
@@ -988,8 +1076,7 @@ function Mode-Setup {
     Say '  Мост работает, только пока открыто его окно.' 'White'
     Say '  Закрыл окно (или stop.bat) - задачи больше не выполняются.' 'Gray'
     Say ("  Лог: {0}" -f (Get-LogPath)) 'DarkGray'
-    Say '' 
-    Read-Host '  Enter - открыть мост'
+    Start-Sleep -Milliseconds 300
     Start-BridgeWindow
     return 0
 }
@@ -1003,7 +1090,7 @@ function Mode-SelfTest {
     }
     Import-Plugins | Out-Null
     Say ("  версия  : {0}" -f $BridgeVersion)
-    Say ("  проекты : {0}" -f $(if ($script:Plugins.Count) { ($script:Plugins | ForEach-Object { $_.name }) -join ', ' } else { 'нет' }))
+    Say ("  проекты : {0}" -f $(if ($script:Plugins.Count) { ($script:Plugins | ForEach-Object { $_.manifest.name }) -join ', ' } else { 'нет' }))
     $sb = Get-SupabaseCfg
     Say ("  канал   : {0}" -f $(if ($sb) { $sb.url } else { 'GitHub' }))
     if ($sb) {
@@ -1044,7 +1131,21 @@ function Mode-Run {
     Import-Plugins | Out-Null
 
     $sb = Get-SupabaseCfg
-    if ($sb -and -not (Get-AgentToken)) { Install-AgentToken $sb | Out-Null }
+    if ($sb) {
+        # токен без проверки - источник молчаливых отказов: база могла потерять хост
+        # (например, после переезда), и тогда каждые 5 c приходило бы "не принят".
+        $token = Get-AgentToken
+        if (-not $token) { $token = Install-AgentToken $sb }
+        $check = Test-SbAgentChannel $sb
+        if (-not $check.ok) {
+            Log ('канал: ' + $check.reason + ' - регистрирую ПК заново') 'warn'
+            $script:ChannelToken = ''
+            $token = Install-AgentToken $sb
+            $check = Test-SbAgentChannel $sb
+            if ($check.ok) { Log 'канал: токен принят после регистрации' 'ok' }
+            else { Log ('канал: ' + $check.reason + ' - работаю через GitHub/direct REST') 'warn' }
+        }
+    }
     $script:Channel = if ($sb) { 'supabase' } else { 'github' }
     $interval = if ($sb) { 5 } elseif ($cfg.poll_seconds) { [Math]::Max(30, [int]$cfg.poll_seconds) } else { 30 }
 
@@ -1053,7 +1154,7 @@ function Mode-Run {
     Write-Host ''
     Say ("  {0} {1} - сессия открыта" -f $BridgeName, $BridgeVersion) 'White'
     Say ("  канал   : {0}" -f $script:Channel) 'DarkGray'
-    Say ("  проекты : {0}" -f $(if ($script:Plugins.Count) { ($script:Plugins | ForEach-Object { $_.id }) -join ', ' } else { 'нет' })) 'DarkGray'
+    Say ("  проекты : {0}" -f $(if ($script:Plugins.Count) { ($script:Plugins | ForEach-Object { $_.bridgeId }) -join ', ' } else { 'нет' })) 'DarkGray'
     Say ("  лог     : {0}" -f (Get-LogPath)) 'DarkGray'
     Say '  пока это окно открыто - задачи выполняются.' 'DarkGray'
     Say '  закрой окно (или stop.bat) - мост остановится.' 'DarkGray'
@@ -1072,11 +1173,16 @@ function Mode-Run {
             }
             if ($script:GitHubToken -and $script:Repo) {
                 try { Invoke-GitHubPoll } catch { Log "github: $($_.Exception.Message)" 'warn' }
+            } elseif ($script:Repo -and -not $script:GitHubWarned) {
+                $script:GitHubWarned = $true
+                Log 'GitHub-канал выключен: нет токена (setup.bat -> поле токена)' 'warn'
             }
             if ($Once) { break }
             if ($script:RestartAfterTask) {
                 Log 'код обновился — перезапускаю мост, чтобы работала новая версия' 'ok'
                 $script:RestartAfterTask = $false
+$script:GitHubWarned = $false
+$script:ChannelToken = ''
                 if ($mine) { try { $mutex.ReleaseMutex() } catch { }; $mine = $false }
                 Start-Sleep -Milliseconds 300
                 Start-BridgeWindow
@@ -1152,9 +1258,9 @@ function Mode-Plugins {
     Import-Plugins | Out-Null
     if ($script:Plugins.Count -eq 0) { Say '  проектов не найдено (каталог projects/)' 'Yellow'; return 0 }
     foreach ($p in $script:Plugins) {
-        Say ("  {0,-12} {1}" -f $p.id, $p.name) 'White'
-        Say ("               действия: {0}" -f (@($p.actions) -join ', ')) 'DarkGray'
-        Say ("               каталог : {0}" -f $p.dir) 'DarkGray'
+        Say ("  {0,-12} {1}" -f $p.bridgeId, $p.manifest.name) 'White'
+        Say ("               действия: {0}" -f (@($p.manifest.actions) -join ', ')) 'DarkGray'
+        Say ("               каталог : {0}" -f (Get-PluginDir $p)) 'DarkGray'
     }
     return 0
 }
