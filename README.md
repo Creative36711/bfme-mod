@@ -37,7 +37,7 @@ install.bat     ← один раз: скачает репозиторий, сп
 | `agent/` | агент для ПК: `bfme-agent.ps1` (`setup`/`run`/`stop`), `setup.bat` / `install.bat` / `stop.bat` |
 | `agent/cmd/` | очередь команд для агента |
 | `maps/helms-deep/` | манифесты карты: `map.manifest.json`, `str.manifest.json` |
-| `tools/mapini/` | `sageini` (парсер/линтер Sage INI) + `mapkit` CLI (`sync/import/lint/search/get/catalogue/batch`), 17 тестов |
+| `tools/mapini/` | `sageini` (парсер/линтер Sage INI), `mapkit` CLI, `faction_patch.py` (правка `PlayerTemplate` по настоящему `playertemplate.ini` из `.big`), 25 тестов |
 | `tools/big/` | чтение и распаковка `.big` без FinalBIG, поиск по INI прямо внутри архивов, 5 тестов |
 | `docs/sage-modules/` | 67 модулей движка с точными полями (сгенерировано из OpenSAGE) |
 | `docs/map-ini.md` | что можно/нельзя в `map.ini`, какие ошибки игра глотает молча |

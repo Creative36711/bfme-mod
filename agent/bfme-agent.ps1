@@ -578,8 +578,11 @@ function Send-TaskResultSupabase {
     $headers = @{ apikey = $Sb.key; Authorization = "Bearer $($Sb.key)"; Prefer = 'return=representation' }
     Invoke-RestMethod -Method POST -Uri (($Sb.url.TrimEnd('/')) + '/rest/v1/task_results') `
         -Headers $headers -ContentType 'application/json' -Body $json | Out-Null
+    # статус задачи = ok|error|rejected (в схеме tasks эти значения разрешены),
+    # сам отчёт кладём в tasks.result, чтобы его было видно без второй таблицы
+    $patch = @{ status = $Result.status; result = $Result } | ConvertTo-Json -Depth 12 -Compress
     Invoke-RestMethod -Method PATCH -Uri (($Sb.url.TrimEnd('/')) + "/rest/v1/tasks?id=eq.$($Task.id)") `
-        -Headers $headers -ContentType 'application/json' -Body (@{ status = $Result.status } | ConvertTo-Json -Compress) | Out-Null
+        -Headers $headers -ContentType 'application/json' -Body $patch | Out-Null
 }
 
 # ---------------------------------------------------------------- execution ---
