@@ -106,6 +106,17 @@ End
 `PlayerTemplate` переопределяет ванильный целиком, поэтому в нём надо
 повторить все поля, которые не должны измениться.
 
+Чтобы не переписывать блок руками (и не вернуть случайно героя, которого в моде
+уже нет), есть скрипт: он читает настоящий `playertemplate.ini` из `.big` мода и
+переносит в `map.ini` только изменённые строки.
+
+```
+python tools/mapini/faction_patch.py --faction FactionIsengard \
+    --start-money 4000 --drop-hero IsengardSaruman          # превью
+python tools/mapini/faction_patch.py --faction FactionIsengard \
+    --start-money 4000 --drop-hero IsengardSaruman --write   # запись + .bak
+```
+
 То же самое можно положить не в карту, а в `.big` мода — тогда правка
 действует на всех картах. Для этого есть `tools/mapini/apply_to_big.py`:
 
