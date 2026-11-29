@@ -5,69 +5,67 @@
 
 ```
 GitHub (Creative36711/bfme-mod)             твой ПК
-agent/cmd/*.json  ─── команда ───────────►  bfme-agent.ps1
-                                            │ mapkit (python): правка map.ini/map.str
+agent/cmd/*.json  ─── команда ───────────►  build-agent.ps1 run
+                                            │ правка map.ini / map.str
 agent/results/*.json (ветка agent-results) ◄┘
 ```
 
-## Установка — два двойных клика
-
-1. **`install.bat`** (из папки с репозиторием, либо скачай репозиторий zip):
-   скачивает код, запускает `setup.ps1`.
-2. Установщик спросит:
-   - **папку карты** (Enter = `...\Maps\helms deep ai`);
-   - **токен GitHub** — ввод не отображается. Нужен classic token со scope
-     `repo`: <https://github.com/settings/tokens>. Токен сохраняется в
-     `%USERPROFILE%\bfme-agent\config.json`, файл скрытый, права — только твой
-     пользователь, в git он не попадает и в песочницу не уходит.
-3. В конце — self test: проверяет python, папку карты, `map.ini`, доступ к
-   репозиторию и запись результата.
-
-Дальше:
+## Что запускать
 
 | файл | что делает |
 |---|---|
-| `run.bat` | агент в фоне: каждые 30 с проверяет команды из песочницы |
-| `sync.bat` | применить правки из git к карте (без ожидания агента) |
-| `sync.bat -Check` | показать расхождения, ничего не менять |
-| `sync.bat -DryRun` | показать дифф |
-| `sync.bat -Import` | снять манифест с текущей карты (обратный путь) |
-| `run.bat -DryRun` | агент, который ничего не исполняет |
+| `install.bat` | один раз: скачать репозиторий в `%USERPROFILE%\bfme-mod` и запустить setup |
+| `setup.bat` | спросит **токен GitHub** и **папку карты**, сохранит `config.json`, сделает self test |
+| `run.bat` | агент: каждые 30 с проверяет новые команды |
+| `sync.bat` | локальная проверка `map.ini` + `map.str` (нужен python) |
 
-Логи: `%USERPROFILE%\bfme-agent\logs\agent.log`.
+Токен спрашивается **один раз**, ввод не отображается. Лежит в
+`%USERPROFILE%\bfme-agent\config.json` (скрытый, права только у твоего
+пользователя). В git и в песочницу он не попадает.
 
-## Что агент умеет
+Больше ничего вводить не нужно: после setup запускается `run.bat`, и дальше
+правки приезжают сами.
+
+## Почему один .ps1 и почему с BOM
+
+PowerShell 5.1 читает `.ps1` **без BOM** в системной ANSI-кодировке, и любая
+кириллица в строке ломает парсер (`Missing closing '}'`, `The string is missing
+the terminator`). Поэтому:
+
+- весь код агента — один файл `agent/build-agent.ps1`, лежит в git с **UTF-8 BOM**
+  и CRLF, `.gitattributes` запрещает git трогать эти байты;
+- в CI стоит `tools/agent/pscheck.py` — tree-sitter проверяет синтаксис PowerShell
+  и наличие BOM без Windows.
+
+## Действия агента
 
 | действие | смысл |
 |---|---|
-| `sync` | привести `map.ini`/`map.str` к манифесту из `maps/<карта>/` |
-| `import` | снять манифест с файлов на диске и (опц.) закоммитить |
-| `lint` | проверить карту, ничего не меняя |
-| `ini_read` | показать блок/строки `map.ini` |
-| `file` | положить файл из репозитория на диск |
-| `pull` | выгрузить файл с диска в ветку `agent-results` |
-| `ps` / `python` | выполнить код (для инвентаризации и разовых задач) |
-| `download` | скачать файл по URL |
+| `map_set` | поставить `Key = Value` в блоке (`Object`, `PlayerTemplate`, …) |
+| `map_token` | убрать слова из значения (`BuildableHeroesMP` → убрать одного героя) |
+| `map_read` | показать блок / grep / список объектов |
+| `lint` | баланс блоков, счётчики |
+| `file` / `pull` | положить файл из репозитория / выгрузить файл с диска |
+| `ps` / `python` | разовые команды (инвентаризация, `.big`) |
 
-Пример команды (`agent/cmd/002-example-sync.json`):
+Пример (`agent/cmd/004-test-isengard-money-no-saruman.json`):
 
 ```json
-{
-  "id": "002-example-sync",
-  "steps": [
-    { "action": "sync", "map_name": "helms-deep", "pull": true }
-  ]
-}
+{"id": "004-test-isengard-money-no-saruman", "steps": [
+  {"action": "map_token", "ops": [{"type": "PlayerTemplate", "object": "FactionIsengard",
+    "key": "BuildableHeroesMP", "remove": ["IsengardSaruman"]}]},
+  {"action": "map_set", "ops": [{"type": "PlayerTemplate", "object": "FactionIsengard",
+    "key": "StartMoney", "value": "4000", "create": true}]}
+]}
 ```
 
 ## Безопасность
 
-- правка файлов карты **всегда** пишет `.bak` рядом (держатся последние 10);
-- перед любой пишущей командой агент кладёт снимок `map.ini`/`map.str` в
-  `<папка карты>\_agent-backup\` (последние 20);
-- `sync` проверяет результат линтером: если после правки остались ошибки —
-  файл восстанавливается из бэкапа, в результат пишется `rolled_back`;
-- репозиторий публичный: в `agent/cmd` не кладём ничего секретного, токен
-  живёт только в `config.json` на ПК;
-- агент по умолчанию работает в dry-run, исполнение включается флагом
-  (`allow_execution` в config.json, который ставит установщик).
+- правка файлов карты **всегда** пишет `.bak` рядом;
+- после правки проверяется баланс блоков: если сломано — файл восстанавливается,
+  в результат уходит `rejected`;
+- правятся только строки «своего уровня»: `map_set` не залезает внутрь
+  `Behavior = Body ModuleTag_X`, для модулей есть отдельные операции;
+- пробный прогон: `run.bat -DryRun` — читает команды, но ничего не меняет.
+
+Логи: `%USERPROFILE%\bfme-agent\logs\agent.log`.

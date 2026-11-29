@@ -17,6 +17,12 @@ jobs:
         run: python tools/mapini/tests/test_sageini.py
       - name: unit tests (big)
         run: python tools/big/tests/test_big.py
+      - name: unit tests (map edit)
+        run: python tools/agent/tests/test_mapedit.py
+      - name: powershell parses cleanly
+        run: |
+          pip install --quiet tree_sitter tree_sitter_powershell
+          python tools/agent/pscheck.py agent/build-agent.ps1
       - name: manifests are valid json
         run: |
           for f in maps/*/map.manifest.json maps/*/str.manifest.json; do

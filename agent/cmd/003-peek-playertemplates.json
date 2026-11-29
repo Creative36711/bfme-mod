@@ -1,0 +1,16 @@
+{
+  "id": "003-peek-playertemplates",
+  "note": "Найти в map.ini блоки PlayerTemplate и строки StartMoney/BuildableHeroesMP — понять, что уже переопределено для Изенгарда.",
+  "steps": [
+    {
+      "action": "map_read",
+      "grep": "PlayerTemplate|StartMoney|BuildableHeroesMP|BuildableRingHeroes",
+      "file": "map.ini"
+    },
+    {
+      "action": "map_read",
+      "objects_only": true,
+      "file": "map.ini"
+    }
+  ]
+}

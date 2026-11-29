@@ -1,11 +1,7 @@
 {
-  "id": "003-pull-map-files",
-  "note": "Забрать текущие map.ini и map.str в ветку agent-results, чтобы я их увидел. Ничего не меняет на диске.",
+  "id": "002-pull-files",
+  "note": "Забрать текущие map.ini и map.str в ветку agent-results, чтобы я видел реальное содержимое.",
   "steps": [
-    {
-      "action": "lint",
-      "map_dir": "C:\\Users\\Creative\\AppData\\Roaming\\My Rise of the Witch-king Files\\Maps\\helms deep ai"
-    },
     {
       "action": "pull",
       "map_dir": "C:\\Users\\Creative\\AppData\\Roaming\\My Rise of the Witch-king Files\\Maps\\helms deep ai",
