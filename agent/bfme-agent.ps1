@@ -22,7 +22,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('setup', 'run', 'stop', 'status', 'selftest')]
+    [ValidateSet('setup', 'run', 'stop', 'status', 'selftest', 'update')]
     [string]$Mode = 'setup',
 
     [string]$Repo = 'Creative36711/bfme-mod',
@@ -906,7 +906,18 @@ function Mode-SelfTest {
     $ini = Join-Path $dir 'map.ini'
     Say ("  карта   : {0} ({1} строк)" -f $dir, $(if (Test-Path $ini) { @([regex]::Split((Read-IniText $ini), "`r`n|`n|`r")).Count } else { 0 }))
     Say ("  игра    : {0} -> {1}" -f $GameExe, $(if (Test-Path $GameExe) { 'есть' } else { 'НЕТ' }))
-    Say ("  Supabase: {0}" -f $(if (Get-SupabaseCfg) { 'настроен' } else { 'нет' }))
+    $sb = Get-SupabaseCfg
+    Say ("  Supabase: {0}" -f $(if ($sb) { 'настроен' } else { 'нет' }))
+    if ($sb) {
+        try {
+            $h = @{ apikey = $sb.key; Authorization = "Bearer $($sb.key)" }
+            $rows = @(Invoke-RestMethod -Uri (($sb.url.TrimEnd('/')) + '/rest/v1/tasks?select=id&limit=1') -Headers $h -Method GET)
+            Ok ("  канал Supabase: вижу очередь задач (строк: {0})" -f $rows.Count)
+        } catch {
+            Warn2 "Supabase не пускает: $($_.Exception.Message)"
+            Warn2 'нужен ключ service_role (Project Settings -> API Keys -> secret), anon не пройдёт RLS'
+        }
+    }
     if (-not $Token) { Err 'нет токена'; return 1 }
     try {
         $me = Invoke-RestMethod -Uri 'https://api.github.com/user' -Headers @{ Authorization = "Bearer $Token"; 'User-Agent' = 'bfme-agent' }
@@ -1043,11 +1054,35 @@ function Mode-Status {
     return 0
 }
 
+function Mode-Update {
+    Head 'обновление кода агента'
+    $r = Invoke-SelfUpdate @{}
+    Say ('  ' + $r.output)
+    Say ''
+    Say ("  файл агента: {0}" -f (Join-Path (Get-RepoDirOf) 'agent\bfme-agent.ps1')) 'DarkGray'
+    Say ''
+    Say '  если файл агента обновился, автозапуск подхватит его при следующем входе;' 'DarkGray'
+    Say '  чтобы применить сразу: stop.bat, затем setup.bat' 'DarkGray'
+    Say ''
+    return 0
+}
+
 # --------------------------------------------------------------------- main --
+try {
 switch ($Mode) {
     'setup' { exit (Mode-Setup) }
     'run'   { exit (Mode-Run) }
     'stop'  { exit (Mode-Stop) }
     'status' { exit (Mode-Status) }
     'selftest' { exit (Mode-SelfTest) }
+    'update' { exit (Mode-Update) }
+}
+} catch {
+    Log ("НЕОЖИДАННАЯ ОШИБКА: {0}" -f $_.Exception.Message) 'error'
+    Log ($_.ScriptStackTrace) 'error'
+    Write-Host ''
+    Say ("  ошибка: {0}" -f $_.Exception.Message) 'Red'
+    Say ("  лог: {0}" -f (Get-LogPath)) 'DarkGray'
+    if ($Mode -ne 'run') { Read-Host '  Enter - закрыть' }
+    exit 1
 }
