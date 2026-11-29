@@ -531,9 +531,25 @@ function Get-Sha256Hex {
     return (-join ($bytes | ForEach-Object { $_.ToString('x2') }))
 }
 
+function Get-SharedToken {
+    <# Токен, одинаковый на всех ПК: 32 hex-символа в config/agent.token (публичный репозиторий).
+       Нужен, потому что само-регистрация некачественная: если хост уже зарегистрирован
+       с другим токеном, agent_enroll отказывает — и ПК молча остаётся без канала.
+       Читается прямо из файла (не из git pull): так правка токена доезжает без обновления. #>
+    $repoRoot = Get-RepoDirOf
+    $p = Join-Path $repoRoot 'config\agent.token'
+    if (Test-Path $p) {
+        $t = (Get-Content $p -Raw -ErrorAction SilentlyContinue)
+        if ($t -and $t.Trim().Length -ge 32) { return $t.Trim() }
+    }
+    return ''
+}
+
 function Get-AgentToken {
     <# Токен канала Supabase. Лежит только на этом ПК; в базе — его sha256.
        Первый запуск: генерируем, сохраняем рядом с config.json и регистрируем (agent_enroll). #>
+    $shared = Get-SharedToken
+    if ($shared) { return $shared }
     $c = Load-Config
     if ($c -and $c.agent_token) { return $c.agent_token }
     $path = Join-Path $AgentHome 'agent.token'
@@ -545,8 +561,12 @@ function Get-AgentToken {
 }
 
 function Install-AgentToken {
-    <# Создать токен канала и попробовать зарегистрировать его в базе. #>
+    <# Токен канала. Сначала общий из репозитория (config/agent.token) — его достаточно:
+       он уже прописан в базе. Если файла нет, генерируем локальный и пробуем
+       само-регистрацию (agent_enroll): один токен на хост, чужой не перезаписывается. #>
     param($Sb)
+    $shared = Get-SharedToken
+    if ($shared) { return $shared }
     if (-not (Test-Path $AgentHome)) { New-Item -ItemType Directory -Path $AgentHome -Force | Out-Null }
     $path = Join-Path $AgentHome 'agent.token'
     $tok = Get-RandomHex 32
@@ -557,8 +577,11 @@ function Install-AgentToken {
     try {
         $ok = Invoke-SbRpc -Sb $Sb -Fn 'agent_enroll' -Body @{ p_token_sha = $sha; p_host = $env:COMPUTERNAME } `
             -ExtraHeaders @{ 'x-agent-enroll' = 'bfme-2026' }
-        if ($ok) { Log 'канал Supabase: токен зарегистрирован' 'ok' }
-        else { Log 'канал Supabase: регистрация отклонена (чужой хост уже зарегистрирован)' 'warn' }
+        if ($ok) { Log 'канал Supabase: локальный токен зарегистрирован' 'ok' }
+        else {
+            Log 'канал Supabase: само-регистрация отклонена (есть config/agent.token? нужен update)' 'warn'
+            return $tok
+        }
     } catch { Log ("регистрация токена: " + $_.Exception.Message) 'warn' }
     return $tok
 }
