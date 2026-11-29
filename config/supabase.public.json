@@ -1,0 +1,6 @@
+{
+  "_note": "Публичная часть канала: файл безопасно коммитить. Ключ publishable/anon, он не читает данные и не пишет: права даёт токен агента (генерируется на ПК, в базе только его sha256). Сами функции и RLS — db/channel.sql.",
+  "url": "https://exkecvzxmlqkerrgngfp.supabase.co",
+  "key": "sb_publishable_qEHKFb47smEdBJalR-iI0w_ndHHHsLg",
+  "mode": "agent-token"
+}
