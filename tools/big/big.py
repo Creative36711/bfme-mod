@@ -215,6 +215,58 @@ def cmd_list_all(args) -> int:
     return 0
 
 
+# ------------------------------------------------------------------- writing --
+def create_archive(path: str, files: dict[str, bytes], version: bytes = b'BIGF',
+                   force: bool = False) -> int:
+    """Собрать BIGF/BIG4 из словаря {имя_в_архиве: байты}.
+
+    Формат записи обратен чтению: заголовок, таблица (offset,size,name\0),
+    затем данные подряд. Для map.ini это не нужно, для «патч-архива INI» — да.
+    """
+    if os.path.exists(path) and not force:
+        raise BigError(f'{path} уже существует (force=True чтобы перезаписать)')
+    names = list(files)
+    header_len = 16
+    table_len = sum(8 + len(n.encode('latin-1', errors='replace')) + 1 for n in names)
+    offset = header_len + table_len
+    payload = bytearray()
+    rows = []
+    for n in names:
+        data = files[n]
+        rows.append((offset + len(payload), len(data), n))
+        payload += data
+    total = offset + len(payload)
+    with open(path, 'wb') as fh:
+        fh.write(version)
+        fh.write(struct.pack('>III', total, len(names), offset))
+        for off, length, n in rows:
+            fh.write(struct.pack('>II', off, length))
+            fh.write(n.encode('latin-1', errors='replace') + b'\x00')
+        fh.write(bytes(payload))
+    return total
+
+
+def cmd_create(args) -> int:
+    """Создать архив из папки: python big.py create out.big --from папка"""
+    root = args.from_dir
+    files: dict[str, bytes] = {}
+    for dirpath, _dirs, filenames in os.walk(root):
+        for fn in filenames:
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, root).replace('/', '\\')
+            with open(full, 'rb') as fh:
+                files[rel] = fh.read()
+    if not files:
+        print(f'в {root} нет файлов', file=sys.stderr)
+        return 1
+    if os.path.exists(args.archive) and not args.force:
+        print(f'{args.archive} уже существует (--force чтобы перезаписать)', file=sys.stderr)
+        return 1
+    size = create_archive(args.archive, files, force=args.force)
+    print(f'создан {args.archive}: {len(files)} файлов, {human(size)}')
+    return 0
+
+
 def build_parser():
     import argparse
     ap = argparse.ArgumentParser(prog='big', description='.BIG архивы BFME/RotWK')
@@ -243,6 +295,12 @@ def build_parser():
     p.add_argument('name')
     p.add_argument('--encoding')
     p.set_defaults(func=cmd_cat)
+
+    p = sub.add_parser('create')
+    p.add_argument('archive')
+    p.add_argument('--from', dest='from_dir', required=True)
+    p.add_argument('--force', action='store_true')
+    p.set_defaults(func=cmd_create)
 
     p = sub.add_parser('list-all')
     p.add_argument('folder')

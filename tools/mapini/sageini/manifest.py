@@ -14,6 +14,8 @@ Manifest shape
       "occurrence": 0,                  // which duplicate block to hit (default 0)
       "set": {"MaxHealth": "500"},      // block-level Key = Value
       "remove": ["SomeKey"],            // delete block-level keys
+      "remove_tokens": {                // drop words from a multi-word value
+        "BuildableHeroesMP": ["IsengardSaruman"]},
       "modules": [                      // nested module blocks
         {"type": "Behavior", "name": "Body", "tag": "ModuleTag_Body",
          "entries": {"MaxHealth": "500"}}
@@ -233,6 +235,30 @@ def apply_manifest(text: str, manifest: dict) -> tuple[str, list[Change]]:
             kind = 'remove' if removed else 'skip'
             changes.append(Change(kind, f'{bt} {name} > {key}', f'{removed} строк'))
 
+        for key, tokens in (obj.get('remove_tokens') or {}).items():
+            span = _object_span(lines, bt, name, occ)
+            target = None
+            for i in _body_indexes(lines, span):
+                low = lines[i].lstrip().lower()
+                if low.startswith(key.lower() + ' ') or low.startswith(key.lower() + '='):
+                    target = i          # last occurrence wins, like the engine
+            if target is None:
+                changes.append(Change('skip', f'{bt} {name} > {key}', 'нет ключа'))
+                continue
+            line = lines[target]
+            indent = _indent_of(line) or '    '
+            value = line.split('=', 1)[1] if '=' in line else ''
+            words = value.split()
+            kept = [w for w in words if w not in set(tokens)]
+            dropped = [w for w in words if w in set(tokens)]
+            if not dropped:
+                changes.append(Change('noop', f'{bt} {name} > {key}',
+                                      f'нет слов: {", ".join(tokens)}'))
+                continue
+            lines[target] = f'{indent}{key} = {" ".join(kept)}'
+            changes.append(Change('set', f'{bt} {name} > {key}',
+                                  f'убрано [{" ".join(dropped)}]'))
+
         for mod in obj.get('modules', []) or []:
             tag = mod.get('tag') or mod.get('name')
             span = _object_span(lines, bt, name, occ)
@@ -341,6 +367,52 @@ def diff_summary(changes: list[Change]) -> str:
         counts[c.kind] = counts.get(c.kind, 0) + 1
     head = ', '.join(f'{k}={v}' for k, v in sorted(counts.items()))
     return head + '\n' + '\n'.join(f'  {c}' for c in changes)
+
+
+# ---------------------------------------------------------------------------
+# Патч-архив: положить изменённые PlayerTemplate / Object в .big мода,
+# чтобы правка работала на всей карте, а не только в её папке.
+# ---------------------------------------------------------------------------
+def find_block_text(text: str, name: str, block_type: str = 'PlayerTemplate') -> str | None:
+    """Вырезать текст блока `<type> <name> ... End` (вместе с вложенными)."""
+    lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
+    from .manifest import _object_span  # локальный импорт: избегаем циклов
+    span = _object_span(lines, block_type, name)
+    if not span:
+        return None
+    return '\n'.join(lines[span[0]:span[1] + 1]) + '\n'
+
+
+def build_patch_inis(base_ini_text: str, manifest: dict,
+                     patch_objects: list[str] | None = None,
+                     patch_templates: list[str] | None = None) -> dict[str, str]:
+    """Вернуть {имя_файла_в_архиве: текст} для патч-архива.
+
+    Логика: берём исходный INI (из .big мода), применяем к нему manifest
+    (objects + new_blocks) и кладём изменённые блоки отдельным файлом
+    `data/ini/bfme_map_patch.ini`, который игра читает после основных.
+    """
+    updated, _changes = apply_manifest(base_ini_text, manifest)
+    chunks: list[str] = [
+        '; сгенерировано mapkit: патч карты, читается движком после основных INI',
+    ]
+    for name in (patch_templates or []):
+        blk = find_block_text(updated, name, 'PlayerTemplate')
+        if blk:
+            chunks.append(blk.rstrip())
+    for name in (patch_objects or []):
+        blk = find_block_text(updated, name, 'Object')
+        if blk:
+            chunks.append(blk.rstrip())
+    for nb in manifest.get('new_blocks', []) or []:
+        if nb['type'] in ('PlayerTemplate', 'Object'):
+            continue
+        lines = [f"{nb['type']} {nb['name']}"]
+        for k, v in (nb.get('entries') or {}).items():
+            lines.append(f'    {k} = {v}')
+        lines.append('End')
+        chunks.append('\n'.join(lines))
+    return {'data/ini/bfme_map_patch.ini': '\n\n'.join(chunks) + '\n'}
 
 
 def load_manifest(path: str) -> dict:

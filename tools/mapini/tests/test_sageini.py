@@ -7,6 +7,8 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from sageini import dump, lint_map_ini, lint_str, parse, parse_str, render_block  # noqa: E402
+from sageini.manifest import apply_manifest, build_patch_inis, find_block_text  # noqa: E402
+from sageini.manifest import build_patch_inis, find_block_text  # noqa: E402
 
 SAMPLE = (
     '; helms deep ai\r\n'
@@ -188,6 +190,48 @@ def test_manifest_bootstrap_from_existing_ini():
 def test_manifest_validation_catches_bad_tag():
     bad = {'objects': [{'name': 'X', 'modules': [{'name': 'Body', 'tag': 'MyTag'}]}]}
     assert validate_manifest(bad)
+
+
+BASE_TEMPLATES = (
+    'PlayerTemplate FactionIsengard\r\n'
+    '    StartMoney = 0\r\n'
+    '    BuildableHeroesMP = CreateAHero IsengardLurtz IsengardSaruman\r\n'
+    'End\r\n'
+    '\r\n'
+    'PlayerTemplate FactionGondor\r\n'
+    '    StartMoney = 0\r\n'
+    'End\r\n'
+)
+
+
+def test_find_block_text_locates_template():
+    text = find_block_text(BASE_TEMPLATES, 'FactionIsengard', 'PlayerTemplate')
+    assert text and 'IsengardSaruman' in text and 'FactionGondor' not in text
+    assert find_block_text(BASE_TEMPLATES, 'FactionNope', 'PlayerTemplate') is None
+
+
+def test_remove_tokens_drops_hero_from_list():
+    manifest = {'objects': [{'name': 'FactionIsengard', 'block': 'PlayerTemplate',
+                             'set': {'StartMoney': '4000'},
+                             'remove_tokens': {'BuildableHeroesMP': ['IsengardSaruman']}}]}
+    out, changes = apply_manifest(BASE_TEMPLATES, manifest)
+    assert 'StartMoney = 4000' in out
+    assert 'IsengardSaruman' not in out
+    assert 'IsengardLurtz' in out and 'CreateAHero' in out
+    assert any('IsengardSaruman' in str(c.detail) for c in changes)
+
+
+def test_build_patch_inis_contains_only_requested():
+    manifest = {'objects': [{'name': 'FactionIsengard', 'block': 'PlayerTemplate',
+                             'set': {'StartMoney': '4000'},
+                             'remove_tokens': {'BuildableHeroesMP': ['IsengardSaruman']}}]}
+    out = build_patch_inis(BASE_TEMPLATES, manifest, [], ['FactionIsengard'])
+    text = out['data/ini/bfme_map_patch.ini']
+    assert 'PlayerTemplate FactionIsengard' in text
+    assert 'StartMoney = 4000' in text
+    assert 'IsengardSaruman' not in text
+    assert 'FactionGondor' not in text        # чужая фракция не попала в патч
+    assert text.rstrip().endswith('End')
 
 
 if __name__ == '__main__':

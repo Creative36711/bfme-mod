@@ -1,71 +1,102 @@
-# Мост: песочница ↔ твой ПК
+# Агент на ПК
 
-Агент живёт на твоём ПК, забирает команды из этого репозитория и складывает
-результаты обратно. Прямого доступа к машине у меня нет — только этот канал.
+Запускается **один раз**, дальше работает сам: по расписанию Windows, скрыто,
+с перезапуском при падении.
 
 ```
-GitHub (Creative36711/bfme-mod)             твой ПК
-agent/cmd/*.json  ─── команда ───────────►  build-agent.ps1 run
-                                            │ правка map.ini / map.str
-agent/results/*.json (ветка agent-results) ◄┘
+setup.bat  ──►  планировщик задач Windows  ──►  bfme-agent.ps1 run  (в фоне)
+                                                      │
+        песочница (я) ── Supabase / GitHub ──► задача ┘ правка map.ini, запуск игры
+                        ◄── результат ────────────────┘
 ```
 
-## Что запускать
+## Установка (один раз)
+
+```
+install.bat     ← скачивает репозиторий и запускает setup
+```
+
+или, если репозиторий уже скачан:
+
+```
+setup.bat
+```
+
+Спрашивает **два поля**: папку карты (Enter = по умолчанию) и токен GitHub
+(ввод скрыт). Дальше сам:
+
+- кладёт рабочую копию в `%USERPROFILE%\bfme-mod`;
+- сохраняет `%USERPROFILE%\bfme-agent\config.json` (скрытый, ACL только на пользователя);
+- регистрирует задачу `BFME map bridge agent` в планировщике (при входе в систему, без прав администратора);
+- запускает агент в фоне **сразу**, не дожидаясь перезагрузки;
+- делает self test: GitHub-аккаунт, репозиторий, запись в `agent-results`, heartbeat в Supabase.
+
+**Больше ничего запускать не нужно.** `run.bat` больше нет.
+
+Управление:
 
 | файл | что делает |
 |---|---|
-| `install.bat` | один раз: скачать репозиторий в `%USERPROFILE%\bfme-mod` и запустить setup |
-| `setup.bat` | спросит **токен GitHub** и **папку карты**, сохранит `config.json`, сделает self test |
-| `run.bat` | агент: каждые 30 с проверяет новые команды |
-| `sync.bat` | локальная проверка `map.ini` + `map.str` (нужен python) |
+| `status.bat` | жив ли агент, включён ли автозапуск, какая папка карты |
+| `stop.bat` | остановить агент и снять автозапуск (`setup.bat` вернёт обратно) |
+| `setup.bat` | переконфигурировать (повторный запуск ничего не ломает) |
 
-Токен спрашивается **один раз**, ввод не отображается. Лежит в
-`%USERPROFILE%\bfme-agent\config.json` (скрытый, права только у твоего
-пользователя). В git и в песочницу он не попадает.
+Логи: `%USERPROFILE%\bfme-agent\logs\agent.log`.
 
-Больше ничего вводить не нужно: после setup запускается `run.bat`, и дальше
-правки приезжают сами.
+## Как я с ним работаю
 
-## Почему один .ps1 и почему с BOM
+Ставлю задачу в `agent/cmd/*.json` (или в таблицу `tasks` Supabase) — агент
+забирает её в течение 5–30 c и публикует результат в `agent/results/`.
+Задача считается выполненной, когда игра **запустилась и не вылетела**.
 
-PowerShell 5.1 читает `.ps1` **без BOM** в системной ANSI-кодировке, и любая
-кириллица в строке ломает парсер (`Missing closing '}'`, `The string is missing
-the terminator`). Поэтому:
-
-- весь код агента — один файл `agent/build-agent.ps1`, лежит в git с **UTF-8 BOM**
-  и CRLF, `.gitattributes` запрещает git трогать эти байты;
-- в CI стоит `tools/agent/pscheck.py` — tree-sitter проверяет синтаксис PowerShell
-  и наличие BOM без Windows.
-
-## Действия агента
+Действия:
 
 | действие | смысл |
 |---|---|
-| `map_set` | поставить `Key = Value` в блоке (`Object`, `PlayerTemplate`, …) |
-| `map_token` | убрать слова из значения (`BuildableHeroesMP` → убрать одного героя) |
-| `map_read` | показать блок / grep / список объектов |
-| `lint` | баланс блоков, счётчики |
-| `file` / `pull` | положить файл из репозитория / выгрузить файл с диска |
-| `ps` / `python` | разовые команды (инвентаризация, `.big`) |
+| `map_set` | `Key = Value` в блоке (`Object`, `PlayerTemplate`, …) |
+| `map_token` | убрать слова из значения (герой из `BuildableHeroesMP`) |
+| `map_read` / `lint` | показать блок, grep, проверка баланса |
+| `build` | **запустить `C:\RotWK\lotrbfme2ep1.exe`** и проверить, что не вылетела |
+| `file` / `pull` | файл из репозитория на диск / с диска в `agent-results` |
+| `ps` / `python` | разовые команды |
+| `update` | подтянуть свежий код из `main` (агент обновляет сам себя) |
 
-Пример (`agent/cmd/004-test-isengard-money-no-saruman.json`):
+Пример задачи с проверкой игры:
 
 ```json
-{"id": "004-test-isengard-money-no-saruman", "steps": [
-  {"action": "map_token", "ops": [{"type": "PlayerTemplate", "object": "FactionIsengard",
-    "key": "BuildableHeroesMP", "remove": ["IsengardSaruman"]}]},
-  {"action": "map_set", "ops": [{"type": "PlayerTemplate", "object": "FactionIsengard",
-    "key": "StartMoney", "value": "4000", "create": true}]}
-]}
+{
+  "id": "010-isengard-money-hero",
+  "steps": [
+    {"action": "map_token", "ops": [{"type": "PlayerTemplate", "object": "FactionIsengard",
+      "key": "BuildableHeroesMP", "remove": ["IsengardSaruman"]}]},
+    {"action": "map_set", "ops": [{"type": "PlayerTemplate", "object": "FactionIsengard",
+      "key": "StartMoney", "value": "4000", "create": true}]},
+    {"action": "lint"},
+    {"action": "build", "min_seconds": 30, "wait_seconds": 60, "kill_after": true}
+  ]
+}
 ```
+
+`build` считает успехом: процесс прожил дольше `min_seconds`; если задан
+`wait_seconds` — дожил до конца окна или завершился с кодом 0. При вылете в
+результат попадают код выхода и хвост свежих логов игры. Дополнительно он
+читает логи (`C:\RotWK\log`, `Logs`, `CrashLogs`) и пишет вердикт:
+упоминается ли карта и есть ли жалобы на разбор INI (`map_seen`, `ini_problems`).
+
+## Почему два канала
+
+| канал | задержка | когда используется |
+|---|---|---|
+| Supabase (`config/supabase.json`) | ~5 c | если ключ положен |
+| GitHub (`agent/cmd`) | 30–60 c (кэш CDN) | всегда как резерв |
+
+Ключ в репозиторий не попадает: шаблон `config/supabase.example.json`,
+реальный файл — в `.gitignore`.
 
 ## Безопасность
 
-- правка файлов карты **всегда** пишет `.bak` рядом;
-- после правки проверяется баланс блоков: если сломано — файл восстанавливается,
-  в результат уходит `rejected`;
-- правятся только строки «своего уровня»: `map_set` не залезает внутрь
-  `Behavior = Body ModuleTag_X`, для модулей есть отдельные операции;
-- пробный прогон: `run.bat -DryRun` — читает команды, но ничего не меняет.
-
-Логи: `%USERPROFILE%\bfme-agent\logs\agent.log`.
+- перед каждой правкой `.bak` рядом с файлом (последние 10) и снимок в `<карта>\_agent-backup\`;
+- правка отклоняется только если **ухудшила** баланс блоков (старые огрехи карты не мешают);
+- `map_set` не залезает внутрь `Behavior = Body ModuleTag_X`;
+- `build` убивает игру только если задан `kill_after`; иначе процесс останется и ты сможешь зайти в карту руками;
+- репозиторий публичный — в задачах нет секретов, токены только в `config.json`.

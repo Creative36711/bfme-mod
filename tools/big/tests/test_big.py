@@ -95,6 +95,53 @@ def test_cli_list_and_info(tmpdir):
     assert 'x.ini' in r.stdout
 
 
+def test_create_archive_roundtrip(tmpdir):
+    files = {
+        'data\\ini\\bfme_map_patch.ini': b'PlayerTemplate FactionIsengard\n  StartMoney = 4000\nEnd\n',
+        'data\\ini\\lotr.str': 'привет'.encode('cp1251'),
+    }
+    p = os.path.join(tmpdir, 'out.big')
+    big.create_archive(p, files)
+    with open(p, 'rb') as fh:
+        assert fh.read(4) == b'BIGF'
+    arch = big.BigArchive(p)
+    assert len(arch.entries) == 2
+    for name, data in files.items():
+        entry = next(e for e in arch.entries if e.name == name)
+        assert arch.read_entry(entry) == data
+
+
+def test_create_from_dir_cli(tmpdir):
+    src = os.path.join(tmpdir, 'src')
+    os.makedirs(os.path.join(src, 'data', 'ini'))
+    with open(os.path.join(src, 'data', 'ini', 'x.ini'), 'wb') as fh:
+        fh.write(b'Object X\nEnd\n')
+    out = os.path.join(tmpdir, 'cli.big')
+    r = subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), 'big.py'),
+                        'create', out, '--from', src], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    arch = big.BigArchive(out)
+    assert [e.name for e in arch.entries] == ['data\\ini\\x.ini']
+
+
+def test_create_refuses_overwrite_without_force(tmpdir):
+    src = os.path.join(tmpdir, 'src2')
+    os.makedirs(src)
+    with open(os.path.join(src, 'a.txt'), 'wb') as fh:
+        fh.write(b'a')
+    out = os.path.join(tmpdir, 'dup.big')
+    big.create_archive(out, {'a.txt': b'a'})
+    try:
+        big.create_archive(out, {'a.txt': b'b'})
+    except big.BigError:
+        pass
+    else:
+        raise AssertionError('ожидали отказ на существующем файле')
+    big.create_archive(out, {'a.txt': b'b'}, force=True)
+    arch = big.BigArchive(out)
+    assert arch.read_entry(arch.entries[0]) == b'b'
+
+
 if __name__ == '__main__':
     failed = 0
     with tempfile.TemporaryDirectory() as td:

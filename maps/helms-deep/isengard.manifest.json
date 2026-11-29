@@ -1,0 +1,17 @@
+{
+  "map": "helms deep ai",
+  "_note": "Playable. Источник истины для правки фракций на карте. StartMoney = 0 значит 'взять из меню скирмиша', поэтому 4000 пишем явно. remove_tokens выкидывает героя из списка найма: он пропадает и из кольца, и из возрождения.",
+  "objects": [
+    {
+      "name": "FactionIsengard",
+      "block": "PlayerTemplate",
+      "set": {
+        "StartMoney": "4000"
+      },
+      "remove_tokens": {
+        "BuildableHeroesMP": ["IsengardSaruman"],
+        "BuildableRingHeroesMP": ["IsengardSaruman"]
+      }
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "id": "010-isengard-money-hero",
+  "note": "Обновиться из main, затем правка: Изенгарду StartMoney = 4000 и убрать Сарумана из героев, затем запуск игры с проверкой на вылет.",
+  "steps": [
+    {
+      "action": "update"
+    },
+    {
+      "action": "map_token",
+      "ops": [
+        {
+          "type": "PlayerTemplate",
+          "object": "FactionIsengard",
+          "key": "BuildableHeroesMP",
+          "remove": [
+            "IsengardSaruman"
+          ]
+        }
+      ]
+    },
+    {
+      "action": "map_token",
+      "ops": [
+        {
+          "type": "PlayerTemplate",
+          "object": "FactionIsengard",
+          "key": "BuildableRingHeroesMP",
+          "remove": [
+            "IsengardSaruman"
+          ]
+        }
+      ]
+    },
+    {
+      "action": "map_set",
+      "ops": [
+        {
+          "type": "PlayerTemplate",
+          "object": "FactionIsengard",
+          "key": "StartMoney",
+          "value": "4000",
+          "create": true
+        }
+      ]
+    },
+    {
+      "action": "lint"
+    },
+    {
+      "action": "build",
+      "exe": "C:\\RotWK\\lotrbfme2ep1.exe",
+      "min_seconds": 30,
+      "wait_seconds": 60,
+      "kill_after": true
+    },
+    {
+      "action": "pull",
+      "name": "map.ini",
+      "as": "helms-deep-map.ini"
+    }
+  ]
+}
