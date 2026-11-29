@@ -40,7 +40,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $BridgeName    = 'Desktop Bridge'
-$BridgeVersion = '2026-11-30.2'
+$BridgeVersion = '2026-11-30.3'
 $BridgeHome    = Join-Path $env:USERPROFILE 'desktop-bridge'
 $ConfigPath    = Join-Path $BridgeHome 'config.json'
 $LogPath       = Join-Path $BridgeHome 'logs\bridge.log'
@@ -82,6 +82,39 @@ function Ask($prompt, $default) {
     return $v.Trim()
 }
 
+function Write-TextFile {
+    <# Запись файла в профиле. Два подводных камня Windows:
+       1) файл с атрибутом Hidden нельзя открыть через WriteAllText - "отказано в доступе";
+       2) если файл читает другой процесс, не открываем его эксклюзивно.
+       Поэтому снимаем Hidden, пишем через FileStream с общей записью, ставим обратно. #>
+    param([string]$Path, [string]$Text, [switch]$Hidden)
+    $dir = Split-Path $Path -Parent
+    if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    if (-not $Text) { $Text = '' }
+    if (Test-Path $Path) {
+        try { (Get-Item $Path).Attributes = 'Normal' } catch { }
+    }
+    $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($Text)
+    $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+    try { $fs.Write($bytes, 0, $bytes.Length) } finally { $fs.Dispose() }
+    if ($Hidden) {
+        try { (Get-Item $Path).Attributes = 'Hidden' } catch { }
+    }
+}
+
+function Read-TextFile {
+    <# Чтение, которое не ссорится с записью: общий доступ на чтение/запись. #>
+    param([string]$Path)
+    if (-not (Test-Path $Path)) { return '' }
+    try {
+        $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        try {
+            $sr = New-Object IO.StreamReader($fs, (New-Object Text.UTF8Encoding($false)))
+            return $sr.ReadToEnd()
+        } finally { $fs.Dispose() }
+    } catch { return '' }
+}
+
 function Get-LogPath {
     <# Лог лежит в профиле, а рядом с ним — файл с каталогом запуска:
        так видно, что именно стартовало. #>
@@ -89,7 +122,7 @@ function Get-LogPath {
         New-Item -ItemType Directory -Path (Split-Path $LogPath -Parent) -Force | Out-Null
     }
     $pin = Join-Path (Split-Path $LogPath -Parent) 'source.txt'
-    try { [IO.File]::WriteAllText($pin, "$HereDir`r`n$BridgeVersion", [Text.Encoding]::UTF8) } catch { }
+    try { Write-TextFile -Path $pin -Text ("$HereDir`r`n$BridgeVersion") } catch { }
     return $LogPath
 }
 
@@ -117,13 +150,10 @@ function Load-Config {
 }
 
 function Save-Config($cfg) {
-    if (-not (Test-Path $BridgeHome)) { New-Item -ItemType Directory -Path $BridgeHome -Force | Out-Null }
-    $cfg | ConvertTo-Json -Depth 8 | Set-Content -Path $ConfigPath -Encoding UTF8
-    try { (Get-Item $ConfigPath).Attributes = 'Hidden' } catch { }
-    try {
-        $who = if ($env:USERDOMAIN) { "$($env:USERDOMAIN)\$($env:USERNAME)" } else { $env:USERNAME }
-        & icacls $ConfigPath /inheritance:r /grant:r "${who}:(R,W)" 2>&1 | Out-Null
-    } catch { }
+    Write-TextFile -Path $ConfigPath -Text ($cfg | ConvertTo-Json -Depth 8) -Hidden
+    # права: не отбираем наследование (иначе файл «залипает» после запуска от админа),
+    # просто убеждаемся, что текущий пользователь может его читать и писать
+    try { Grant-CurrentUser $ConfigPath } catch { }
 }
 
 function Get-RepoDirOf {
@@ -397,6 +427,43 @@ function Get-LegacyConfig {
     return $null
 }
 
+function Find-WorkingToken {
+    <# Перебрать все сохранённые токены и вернуть первый принятый сервером.
+       Полезно, когда на ПК остался токен, а база знает другой. #>
+    param($Sb)
+    foreach ($t in @(Get-AllTokens)) {
+        $script:ChannelToken = $t
+        try {
+            $ok = Invoke-SbRpc -Sb $Sb -Fn 'agent_hello' -Body (Get-HelloBody $t)
+            if ($ok) {
+                try { Write-TextFile -Path (Join-Path $BridgeHome 'channel.token') -Text $t -Hidden } catch { }
+                return $t
+            }
+        } catch { }
+    }
+    $script:ChannelToken = ''
+    return ''
+}
+
+function Get-AllTokens {
+    <# Все известные токены: профиль, прошлые каталоги, общий файл в репозитории. #>
+    $out = @()
+    $paths = @((Join-Path $BridgeHome 'channel.token'))
+    foreach ($dir in @(Get-LegacyDirs)) {
+        $paths += (Join-Path $dir 'agent.token')
+        $paths += (Join-Path $dir 'channel.token')
+    }
+    $paths += (Join-Path (Get-RepoDirOf) 'config\channel.token')
+    $paths += (Join-Path (Get-RepoDirOf) 'config\agent.token')
+    foreach ($p in $paths) {
+        $t = (Read-TextFile $p).Trim()
+        if ($t -and $t.Length -ge 32 -and -not ($out -contains $t)) { $out += $t }
+    }
+    $cfg = Load-Config
+    if ($cfg -and $cfg.channel_token -and -not ($out -contains $cfg.channel_token)) { $out += $cfg.channel_token }
+    return $out
+}
+
 function Get-AgentToken {
     <# Токен канала. Порядок: только что созданный в этой сессии -> конфиг ПК ->
        config/channel.token в рабочей копии (общий, его можно раздать) ->
@@ -410,10 +477,8 @@ function Get-AgentToken {
         if ($t -and $t.Trim().Length -ge 32) { return $t.Trim() }
     }
     $path = Join-Path $BridgeHome 'channel.token'
-    if (Test-Path $path) {
-        $t = (Get-Content $path -Raw -ErrorAction SilentlyContinue)
-        if ($t) { return $t.Trim() }
-    }
+    $t = Read-TextFile $path
+    if ($t -and $t.Trim()) { return $t.Trim() }
     # токен прошлых версий моста
     foreach ($dir in @(Get-LegacyDirs) + @((Join-Path (Get-RepoDirOf) 'config'))) {
         foreach ($name in @('channel.token', 'agent.token')) {
@@ -428,6 +493,44 @@ function Get-AgentToken {
     return ''
 }
 
+function Get-CurrentUserSid {
+    try {
+        $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+        return $id.User.Translate([Security.Principal.SecurityIdentifier]).Value
+    } catch { return '' }
+}
+
+function Grant-CurrentUser {
+    <# Дать текущему пользователю полный доступ к файлу, не ломая наследование. #>
+    param([string]$Path)
+    $who = if ($env:USERDOMAIN) { "$($env:USERDOMAIN)\$($env:USERNAME)" } else { $env:USERNAME }
+    try { & icacls $Path /grant:r "${who}:(F)" 2>&1 | Out-Null } catch { }
+}
+
+function Repair-BridgeHome {
+    <# Если setup когда-то запускали от администратора, файлы в профиле могут быть
+       недоступны на запись. Возвращаем права текущему пользователю. #>
+    if (-not (Test-Path $BridgeHome)) { return }
+    try {
+        $who = if ($env:USERDOMAIN) { "$($env:USERDOMAIN)\$($env:USERNAME)" } else { $env:USERNAME }
+        & icacls $BridgeHome /grant:r "${who}:(OI)(CI)F" /T /C 2>&1 | Out-Null
+        foreach ($f in @(Get-ChildItem $BridgeHome -File -Force -Recurse -ErrorAction SilentlyContinue)) {
+            try { if ($f.Attributes -band [IO.FileAttributes]::Hidden) { $f.Attributes = 'Normal' } } catch { }
+            Grant-CurrentUser $f.FullName
+        }
+        Log 'права на каталог моста восстановлены для текущего пользователя'
+    } catch { Log ("не смог починить права: " + $_.Exception.Message) 'warn' }
+}
+
+function Test-BridgeHomeWritable {
+    $probe = Join-Path $BridgeHome '.write_test'
+    try {
+        Write-TextFile -Path $probe -Text 'ok'
+        Remove-Item $probe -Force -ErrorAction SilentlyContinue
+        return $true
+    } catch { return $false }
+}
+
 function Install-AgentToken {
     <# Нет токена — создаём локальный и пробуем само-регистрацию (agent_enroll).
        Один токен на хост, чужой не перезаписывается. #>
@@ -435,8 +538,11 @@ function Install-AgentToken {
     if (-not (Test-Path $BridgeHome)) { New-Item -ItemType Directory -Path $BridgeHome -Force | Out-Null }
     $path = Join-Path $BridgeHome 'channel.token'
     $tok = Get-RandomHex 32
-    [IO.File]::WriteAllText($path, $tok, [Text.Encoding]::UTF8)
-    try { (Get-Item $path).Attributes = 'Hidden' } catch { }
+    try { Write-TextFile -Path $path -Text $tok -Hidden }
+    catch {
+        # файл занят или защищён: работаем с токеном в памяти, предупредив в лог
+        Log ("не смог записать токен канала: {0} (работаю до перезапуска)" -f $_.Exception.Message) 'warn'
+    }
     $script:ChannelToken = $tok
     if (-not $Sb) { return $tok }
     $sha = Get-Sha256Hex $tok
@@ -818,7 +924,7 @@ function Invoke-GitHubPoll {
     }
     if ($pending.Count -gt 0) {
         if (-not (Test-Path $BridgeHome)) { New-Item -ItemType Directory -Path $BridgeHome -Force | Out-Null }
-        ($seen | ConvertTo-Json) | Set-Content -Path $seenPath -Encoding UTF8
+        Write-TextFile -Path $seenPath -Text ($seen | ConvertTo-Json)
     }
 }
 
@@ -833,7 +939,7 @@ function Send-LocalState {
         root = $BridgeRoot
         projects = @($script:Plugins | ForEach-Object { $_.bridgeId })
     }
-    ($info | ConvertTo-Json -Depth 5) | Set-Content -Path $SessionFile -Encoding UTF8
+    Write-TextFile -Path $SessionFile -Text ($info | ConvertTo-Json -Depth 5)
 }
 
 # --------------------------------------------------------- окно и процессы --
@@ -1131,6 +1237,13 @@ function Mode-Run {
 
     $cfg = Load-Config
     if (-not $cfg) { Log 'нет config.json - запусти setup.bat' 'error'; return 1 }
+    if (-not (Test-BridgeHomeWritable)) {
+        Log 'каталог моста недоступен на запись - пытаюсь починить права' 'warn'
+        Repair-BridgeHome
+        if (-not (Test-BridgeHomeWritable)) {
+            Log 'каталог моста всё ещё недоступен на запись: закрой мост и запусти setup.bat без прав администратора' 'error'
+        }
+    }
     if (-not $script:GitHubToken) { $script:GitHubToken = $cfg.github_token }
     if (-not $script:Repo) { $script:Repo = $cfg.repo }
     if (-not $RepoDir) { $RepoDir = $cfg.repo_dir }
@@ -1140,16 +1253,27 @@ function Mode-Run {
     if ($sb) {
         # токен без проверки - источник молчаливых отказов: база могла потерять хост
         # (например, после переезда), и тогда каждые 5 c приходило бы "не принят".
-        $token = Get-AgentToken
-        if (-not $token) { $token = Install-AgentToken $sb }
-        $check = Test-SbAgentChannel $sb
-        if (-not $check.ok) {
-            Log ('канал: ' + $check.reason + ' - регистрирую ПК заново') 'warn'
-            $script:ChannelToken = ''
-            $token = Install-AgentToken $sb
+        try {
+            if (-not (Get-AgentToken)) { Install-AgentToken $sb | Out-Null }
             $check = Test-SbAgentChannel $sb
-            if ($check.ok) { Log 'канал: токен принят после регистрации' 'ok' }
-            else { Log ('канал: ' + $check.reason + ' - работаю через GitHub/direct REST') 'warn' }
+            if (-not $check.ok) {
+                Log ('канал: ' + $check.reason + ' - регистрирую ПК заново') 'warn'
+                $script:ChannelToken = ''
+                Install-AgentToken $sb | Out-Null
+                $check = Test-SbAgentChannel $sb
+                if ($check.ok) { Log 'канал: токен принят после регистрации' 'ok' }
+                else {
+                    # последняя попытка: перебрать все сохранённые токены (свой, прошлый, общий)
+                    $found = Find-WorkingToken $sb
+                    if ($found) { Log 'канал: подошёл токен из сохранённых' 'ok' }
+                    else { Log ('канал: ' + $check.reason + ' - пробую дальше через REST') 'warn' }
+                }
+            } else {
+                Log 'канал: токен принят' 'ok'
+            }
+        } catch {
+            # сбой регистрации не должен ронять сессию: ниже сработает REST-путь
+            Log ('канал: подготовка токена не удалась: ' + $_.Exception.Message) 'warn'
         }
     }
     $script:Channel = if ($sb) { 'supabase' } else { 'github' }
