@@ -1,0 +1,39 @@
+{
+    "kind":  "bfme-agent-result",
+    "id":  "010-isengard-money-hero.json",
+    "host":  "DESKTOP-SSQ5QLF",
+    "received_utc":  "2026-11-29T18:28:00.9336508Z",
+    "status":  "error",
+    "steps":  [
+                  {
+                      "action":  "update",
+                      "status":  "ok",
+                      "output":  "обновлено из git:\ngit.exe : From https://github.com/Creative36711/bfme-mod\r\nC:\\Projects\\bfme-mod\\agent\\bfme-agent.ps1:632 знак:20\r\n+             $out = \u0026 git -C $dir pull --ff-only 2\u003e\u00261 | Out-String\r\n+                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\r\n    + CategoryInfo          : NotSpecified: (From https://gi...e36711/bfme-mod:String) [], RemoteException\r\n    + FullyQualifiedErrorId : NativeCommandError\r\n \r\n   4e24e95..1caba1d  agent-results -\u003e origin/agent-results\r\n\r\nAlready up to date.\r\n"
+                  },
+                  {
+                      "action":  "ps",
+                      "status":  "ok",
+                      "output":  "python.exe : C:\\Users\\Creative\\AppData\\Local\\Programs\\Python\\Python312\\python.exe: can\u0027t open file \u0027C:\\\\Users\\\\Creative\r\n\\\\bfme-mod\\\\tools\\\\mapini\\\\faction_patch.py\u0027: [Errno 2] No such file or directory\r\nстрока:1 знак:103\r\n+ ... fme-mod\u0027 }; \u0026 python (Join-Path $r \u0027tools\\mapini\\faction_patch.py\u0027) - ...\r\n+                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\r\n    + CategoryInfo          : NotSpecified: (C:\\Users\\Creati...le or directory:String) [], RemoteException\r\n    + FullyQualifiedErrorId : NativeCommandError\r\n \r\n\r\n"
+                  },
+                  {
+                      "action":  "lint",
+                      "status":  "ok",
+                      "output":  "map.ini: 163 строк, блоков Object 2\nmap.str: меток 2\nзамечаний: line 3: лишний End; line 7: лишний End; line 45: лишний End; line 46: лишний End; line 67: лишний End; line 68: лишний End (правку не блокируют)"
+                  },
+                  {
+                      "action":  "map_read",
+                      "status":  "ok",
+                      "output":  "PlayerTemplate FactionIsengard\n\tStartingUnit0 = IsengardPorter \n\tStartingUnitOffset1 = X:-30 Y:-200 Z:0\n\tStartingUnit1 = IsengardPorter\n\tStartingUnitOffset0 = X:-1 Y:-130 Z:0\nEnd"
+                  },
+                  {
+                      "action":  "build",
+                      "status":  "error",
+                      "output":  "запущен pid 16844, проверка через 35 c -\u003e процесс завершился\nкод выхода: 0 — похоже на мгновенный вылет; смотри log\\*_crash или Data\\debug"
+                  },
+                  {
+                      "action":  "pull",
+                      "status":  "ok",
+                      "output":  "выгружено: C:\\Users\\Creative\\AppData\\Roaming\\My Rise of the Witch-king Files\\Maps\\helms deep ai\\map.ini"
+                  }
+              ]
+}
