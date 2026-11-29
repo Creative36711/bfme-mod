@@ -48,7 +48,7 @@ $GameDir     = 'C:\RotWK'
 $GameExe     = 'C:\RotWK\lotrbfme2ep1.exe'
 $ResultBranch = 'agent-results'
 $TaskName    = 'BFME map bridge agent'
-$AgentVersion = '2026-11-30.5'
+$AgentVersion = '2026-11-30.6'
 $HereDir     = $PSScriptRoot
 if (-not $HereDir -and $MyInvocation -and $MyInvocation.MyCommand.Path) {
     $HereDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -803,7 +803,8 @@ function Invoke-PsStep {
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $OutputEncoding = [Text.Encoding]::UTF8
 '@
-    $head += "`$RepoRoot = '" + $repoPath + "'`n"
+    # here-string НЕ отдаёт перевод строки перед закрывающим '@ — добавляем сами
+    $head += "`n`$RepoRoot = '" + $repoPath + "'`n"
     $head += "`$MapDirPath = '" + $mapPath + "'`n"
     $head += "`$GameDir = '" + $GameDir + "'`n"
 
