@@ -397,6 +397,9 @@ return @{
     name      = 'BFME map (helms deep ai)'
     actions   = @('map_set', 'map_token', 'map_read', 'lint', 'build')
     invoke    = { param($Step) Invoke-ProjectStep $Step }
+    # что осталось от прежней версии моста (до разделения на bridge/ + projects/):
+    # эти задачи планировщика ссылаются на удалённый файл и не должны пережить setup
+    legacy    = @{}
     configure = { param($s) Set-ProjectSettings $s }
     setup     = {
         param($settings)
