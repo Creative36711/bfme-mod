@@ -309,11 +309,6 @@ function Invoke-SelfTest {
     if (-not $Token) { Write-Host 'FAIL: no token' -ForegroundColor Red; return $false }
 
     try {
-        $me = Invoke-GitHub -Path '../user'
-    } catch {
-        # '../user' is not a repo path; probe the repo instead
-    }
-    try {
         $repo = Invoke-GitHub -Path ''
         Write-Host ("repo access: OK ({0}, default {1})" -f $repo.full_name, $repo.default_branch) -ForegroundColor Green
     } catch {
