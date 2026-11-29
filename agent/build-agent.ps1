@@ -97,8 +97,17 @@ function Find-Python {
     }
     return $null
 }
+function Test-RepoName {
+    <# owner/name — никаких дисков и слэшей в начале. #>
+    param([string]$Value)
+    return ($Value -match '^[\w.-]+/[\w.-]+$')
+}
+
 function Invoke-GitHub {
     param([string]$Method = 'GET', [string]$Path = '', $Body)
+    if (-not (Test-RepoName $Repo)) {
+        throw "некорректное имя репозитория: '$Repo' (ожидается owner/name, например Creative36711/bfme-mod)"
+    }
     $headers = @{
         Authorization          = "Bearer $Token"
         Accept                 = 'application/vnd.github+json'
@@ -651,7 +660,13 @@ function Mode-Setup {
     $MapDir = Ask "папка карты (Enter = $MapDir)" $MapDir
     if (-not (Test-Path $MapDir)) { Err "нет папки: $MapDir"; $MapDir = Ask 'путь ещё раз' $DefaultMapDir }
 
-    Head 'токен GitHub'
+    Head 'репозиторий и токен'
+    if (-not (Test-RepoName $Repo)) {
+        Err "имя репозитория некорректно: '$Repo'"
+        $Repo = Ask 'owner/name репозитория' 'Creative36711/bfme-mod'
+        if (-not (Test-RepoName $Repo)) { Err 'снова некорректно'; Read-Host 'Enter'; return 1 }
+    }
+    Ok ("репозиторий: {0}" -f $Repo)
     if ($old) { Ok 'токен уже сохранён (Enter = оставить)' }
     Say '  classic token со scope repo: https://github.com/settings/tokens' 'DarkGray'
     Say '  ввод не отображается' 'DarkGray'
@@ -732,8 +747,9 @@ function Mode-SelfTest {
             }
         } else { Say "  $f : нет" 'Yellow' }
     }
-    $repo = if ($RepoDir) { $RepoDir } else { $DefaultRepoDir }
-    Say ("  репозиторий: {0} -> {1}" -f $repo, $(if (Test-Path (Join-Path $repo 'agent')) { 'есть' } else { 'НЕТ' }))
+    $localCopy = if ($RepoDir) { $RepoDir } else { $DefaultRepoDir }
+    Say ("  рабочая копия: {0} -> {1}" -f $localCopy, $(if (Test-Path (Join-Path $localCopy 'agent')) { 'есть' } else { 'НЕТ' }))
+    Say ("  репозиторий  : {0}" -f $Repo)
     if (-not $Token) { Err 'нет токена'; return 1 }
     try {
         $me = Invoke-RestMethod -Uri 'https://api.github.com/user' -Headers @{

@@ -10,6 +10,7 @@ ANSI и кириллица в строках ломает парсер (ровн
 
 from __future__ import annotations
 
+import re
 import sys
 
 
@@ -39,10 +40,44 @@ def check(path: str) -> list[str]:
     return problems
 
 
+PARAMS = {'Repo': 'owner/name', 'Token': '', 'MapDir': '', 'RepoDir': '',
+          'MapName': '', 'GitHubUser': '', 'PollSeconds': ''}
+
+
+# присваивание самому параметру легально и часто нужно (это не затенение,
+# а «уточнение значения»); ошибкой было только переиспользование имени
+# под совершенно другую сущность — путь вместо owner/name.
+SHADOW_ALLOW = {
+    'Repo': r'Creative36711/',      # разрешено присваивать только имя репозитория
+    'Token': r'.',                  # токен можно уточнять
+    'MapDir': r'.',                 # папку карты можно уточнять
+}
+
+
+def check_shadowing(path: str) -> list[str]:
+    """PowerShell нечувствителен к регистру: `$repo = <путь>` затирает параметр $Repo.
+
+    Ровно так self test однажды попытался ходить в API по пути
+    ``C:\\Users\\Creative\\bfme-mod`` вместо имени репозитория.
+    """
+    text = open(path, encoding='utf-8-sig').read()
+    problems = []
+    for name, what in PARAMS.items():
+        # объявление локальной переменной с тем же именем в любом регистре
+        hits = re.findall(r'^\s*\$(%s)\s*=\s*(.+)$' % name, text, re.I | re.M)
+        allow = SHADOW_ALLOW.get(name)
+        for got, value in hits:
+            value = value.strip()
+            if allow and re.search(allow, value):
+                continue
+            problems.append(f'локальная ${got} затеняет параметр ${name} ({value[:40]})')
+    return problems
+
+
 def main(argv: list[str]) -> int:
     failed = 0
     for path in argv:
-        problems = check(path)
+        problems = check(path) + check_shadowing(path)
         if problems:
             failed += 1
             print(f'== {path}')
