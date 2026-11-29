@@ -875,13 +875,13 @@ function Mode-Setup {
 
     if (-not $NoInstallTask) {
         try {
-        Start-AgentBackground
-        Start-Sleep -Seconds 2
-        $alive = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
-            Where-Object { $_.CommandLine -and $_.CommandLine -match 'bfme-agent\.ps1' }).Count
-        if ($alive -gt 0) { Ok ("агент работает в фоне (процессов: {0})" -f $alive) }
-        else { Warn2 'процесс агента не виден; проверь status.bat и лог' }
-    } catch { Warn2 "не смог запустить агент: $($_.Exception.Message)" }
+            Start-AgentBackground
+            Start-Sleep -Seconds 2
+            $alive = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.CommandLine -and $_.CommandLine -match 'bfme-agent\.ps1' }).Count
+            if ($alive -gt 0) { Ok ("агент работает в фоне (процессов: {0})" -f $alive) }
+            else { Warn2 'процесс агента не виден; проверь status.bat и лог' }
+        } catch { Warn2 "не смог запустить агент: $($_.Exception.Message)" }
     }
 
     Head 'готово'
