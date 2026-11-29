@@ -1,0 +1,43 @@
+{
+  "id": "004-test-isengard-money-no-saruman",
+  "note": "Тестовая правка карты: Изенгарду StartMoney = 4000 (обычно 0 = «сколько выберешь в меню»), Саруман убран из BuildableHeroesMP. Остальные герои, включая добавленных Ennorath, остаются.",
+  "steps": [
+    {
+      "action": "map_token",
+      "file": "map.ini",
+      "ops": [
+        {
+          "type": "PlayerTemplate",
+          "object": "FactionIsengard",
+          "key": "BuildableHeroesMP",
+          "remove": [
+            "IsengardSaruman"
+          ]
+        }
+      ]
+    },
+    {
+      "action": "map_set",
+      "file": "map.ini",
+      "ops": [
+        {
+          "type": "PlayerTemplate",
+          "object": "FactionIsengard",
+          "key": "StartMoney",
+          "value": "4000",
+          "create": true
+        }
+      ]
+    },
+    {
+      "action": "lint",
+      "map_dir": "C:\\Users\\Creative\\AppData\\Roaming\\My Rise of the Witch-king Files\\Maps\\helms deep ai"
+    },
+    {
+      "action": "pull",
+      "map_dir": "C:\\Users\\Creative\\AppData\\Roaming\\My Rise of the Witch-king Files\\Maps\\helms deep ai",
+      "name": "map.ini",
+      "as": "helms-deep-map.ini"
+    }
+  ]
+}

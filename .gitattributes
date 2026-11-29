@@ -1,2 +1,7 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# PowerShell: файлы должны ехать байт в байт (UTF-8 BOM), иначе PowerShell 5.1
+# читает их как ANSI и кириллица ломает парсер
+*.ps1 -text
+*.bat -text
