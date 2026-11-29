@@ -376,6 +376,37 @@ function Invoke-LintLocal {
 }
 
 # --------------------------------------------------------------- transports --
+function Sync-RepoFiles {
+    <# Кладёт свежий код репозитория в $Target и не падает, если это не git-репозиторий.
+
+       Ситуации: папки нет; папка есть, но без .git (осталась от zip);
+       папка есть и это git-репозиторий (пытаемся pull, при неудаче — zip поверх). #>
+    param([string]$Target, [string]$Repo, [string]$Ref)
+    $zip = Join-Path $env:TEMP 'bfme-src.zip'
+    $tmp = Join-Path $env:TEMP 'bfme-src'
+    Invoke-WebRequest "https://codeload.github.com/$Repo/zip/refs/heads/$Ref" -OutFile $zip -UseBasicParsing
+    if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
+    Expand-Archive $zip $tmp -Force
+    $root = (Get-ChildItem $tmp -Directory | Select-Object -First 1).FullName
+
+    if (Test-Path (Join-Path $Target '.git')) {
+        $oldEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            & git -C $Target pull --ff-only 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0) { return }
+        } catch { }
+        finally { $ErrorActionPreference = $oldEap }
+        Warn2 'git pull не удался, обновляю файлы из zip'
+    }
+
+    if (Test-Path $Target) {
+        Copy-Item (Join-Path $root '*') $Target -Recurse -Force
+    } else {
+        Move-Item $root $Target
+    }
+}
+
 function Invoke-PollOnce {
     $files = @()
     try { $files = Invoke-GitHub -Path "contents/agent/cmd" } catch { Log "ERR list agent/cmd: $($_.Exception.Message)"; return }
@@ -524,23 +555,33 @@ function Mode-Setup {
     Say '  ======================' 'DarkGray'
     if (-not (Test-Path $AgentHome)) { New-Item -ItemType Directory -Path $AgentHome -Force | Out-Null }
 
+    # запуск из старой копии (например C:\Projects\bfme-mod) — не ошибка,
+    # код всё равно обновится в рабочей папке ниже
     $selfDir = if ($PSCommandPath) { Split-Path $PSCommandPath -Parent } else { '' }
     $selfRepo = if ($selfDir) { Split-Path $selfDir -Parent } else { '' }
-    if ($selfRepo -and (Join-Path $selfRepo 'agent') -and
-        ($selfRepo.TrimEnd([char]92) -ne $DefaultRepoDir.TrimEnd([char]92))) {
-        Warn2 ("скрипт запущен из {0}, а рабочая копия будет {1}" -f $selfRepo, $DefaultRepoDir)
+    if ($selfRepo) {
+        Say ("  запуск из: {0}" -f $selfRepo) 'DarkGray'
+    }
+
+    $cfgOld = Load-Config
+    $oldMap = $null
+    $oldRepo = $null
+    $old = $null
+    if ($cfgOld) {
+        $old = $cfgOld.github_token
+        $oldMap = $cfgOld.map_dir
+        $oldRepo = $cfgOld.repo_dir
     }
 
     Test-Environment
 
     Head 'папка карты'
-    $MapDir = Ask "папка карты (Enter = по умолчанию)" $DefaultMapDir
+    if (-not $MapDir -and $cfgOld -and $cfgOld.map_dir) { $MapDir = $cfgOld.map_dir }
+    if (-not $MapDir) { $MapDir = $DefaultMapDir }
+    $MapDir = Ask "папка карты (Enter = $MapDir)" $MapDir
     if (-not (Test-Path $MapDir)) { Err "нет папки: $MapDir"; $MapDir = Ask 'путь ещё раз' $DefaultMapDir }
 
     Head 'токен GitHub'
-    $old = $null
-    $cfgOld = Load-Config
-    if ($cfgOld) { $old = $cfgOld.github_token }
     if ($old) { Ok 'токен уже сохранён (Enter = оставить)' }
     Say '  classic token со scope repo: https://github.com/settings/tokens' 'DarkGray'
     Say '  ввод не отображается' 'DarkGray'
@@ -552,26 +593,17 @@ function Mode-Setup {
     Ok 'токен принят'
 
     Head 'код моста'
-    $zip = Join-Path $env:TEMP 'bfme-src.zip'
-    $tmp = Join-Path $env:TEMP 'bfme-src'
+    if (-not $RepoDir) {
+        if ($oldRepo) { $RepoDir = $oldRepo } else { $RepoDir = $DefaultRepoDir }
+    }
     try {
-        Invoke-WebRequest "https://codeload.github.com/$Repo/zip/refs/heads/$Ref" -OutFile $zip -UseBasicParsing
-        if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
-        Expand-Archive $zip $tmp -Force
-        $root = (Get-ChildItem $tmp -Directory | Select-Object -First 1).FullName
-        if (-not $RepoDir) { $RepoDir = $DefaultRepoDir }
-        if (Test-Path (Join-Path $RepoDir 'tools')) {
-            & git -C $RepoDir pull --ff-only 2>&1 | Out-Null
-            Ok "рабочая копия обновлена: $RepoDir"
-        } elseif (Test-Path $RepoDir) {
-            Copy-Item (Join-Path $root '*') $RepoDir -Recurse -Force
-            Ok "рабочая копия: $RepoDir"
-        } else {
-            Move-Item $root $RepoDir
-            Ok "рабочая копия: $RepoDir"
-        }
+        Sync-RepoFiles -Target $RepoDir -Repo $Repo -Ref $Ref
+        Ok "рабочая копия готова: $RepoDir"
     } catch {
-        Err "не смог скачать код: $($_.Exception.Message)"; Read-Host 'Enter'; return 1
+        Err "не смог скачать код: $($_.Exception.Message)"
+        Warn2 'проверь интернет / VPN и запусти setup.bat ещё раз'
+        Read-Host 'Enter'
+        return 1
     }
 
     Head 'конфигурация'
