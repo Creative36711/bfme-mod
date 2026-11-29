@@ -50,7 +50,7 @@ sync.bat        ← применить правки из git к карте
 | агент + установщик в один клик | готов (ждёт прогона на ПК) |
 | парсер/линтер map.ini, map.str | готов, 17 тестов |
 | манифест → map.ini (идемпотентно, с бэкапами) | готов, проверено на копии |
-| Supabase `bfme-bridge` (eu-central-1) | схема создана, канал пока не используется |
+| Supabase `bfme-bridge` (eu-central-1) | схема готова, heartbeat агента поддерживается; ключ кладётся в `config/supabase.json` (см. `config/supabase.example.json`) |
 | инвентаризация ПК (папка игры, `.big`) | команда `agent/cmd/001-inventory.json` в очереди |
 | чтение `.big` (BIGF/BIG4) без распаковки | готово, 5 тестов |
 | справочник модулей (67 шт.) | готов, `docs/sage-modules/INDEX.md` |
