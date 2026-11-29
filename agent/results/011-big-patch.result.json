@@ -1,0 +1,24 @@
+{
+    "kind":  "bfme-agent-result",
+    "id":  "011-big-patch.json",
+    "host":  "DESKTOP-SSQ5QLF",
+    "received_utc":  "2026-11-29T18:28:43.0315262Z",
+    "status":  "ok",
+    "steps":  [
+                  {
+                      "action":  "update",
+                      "status":  "ok",
+                      "output":  "обновлено из git:\ngit.exe : From https://github.com/Creative36711/bfme-mod\r\nC:\\Projects\\bfme-mod\\agent\\bfme-agent.ps1:632 знак:20\r\n+             $out = \u0026 git -C $dir pull --ff-only 2\u003e\u00261 | Out-String\r\n+                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\r\n    + CategoryInfo          : NotSpecified: (From https://gi...e36711/bfme-mod:String) [], RemoteException\r\n    + FullyQualifiedErrorId : NativeCommandError\r\n \r\n   1caba1d..8016fb6  agent-results -\u003e origin/agent-results\r\n\r\nAlready up to date.\r\n"
+                  },
+                  {
+                      "action":  "python",
+                      "status":  "ok",
+                      "output":  "      ini.big :: data\\ini\\default\\playertemplate.ini 239 bytes\r\nHIT   ini.big :: data\\ini\\playertemplate.ini 22560 bytes\r\n      ____enrth_data.big :: data\\ini\\default\\playertemplate.ini 239 bytes\r\nHIT   ____enrth_data.big :: data\\ini\\playertemplate.ini 42356 bytes\r\nрЁїштют ё °рсыюэюь ╚чхэурЁфр: 2\r\n"
+                  },
+                  {
+                      "action":  "python",
+                      "status":  "ok",
+                      "output":  "шёЄюўэшъ: C:\\RotWK\\ini.big\r\n\r\nSTDERR: C:\\Users\\Creative\\AppData\\Local\\Programs\\Python\\Python312\\python.exe: can\u0027t open file \u0027C:\\\\Users\\\\Creative\\\\bfme-mod\\\\tools\\\\mapini\\\\apply_to_big.py\u0027: [Errno 2] No such file or directory\r\n\r\n"
+                  }
+              ]
+}
