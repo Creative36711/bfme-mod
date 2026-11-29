@@ -1010,6 +1010,15 @@ function Mode-Setup {
     })
     Ok 'config.json сохранён (скрытый)'
 
+    # агент мог уже работать со старой версией/старым конфигом — гасим его
+    $old = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and $_.CommandLine -match 'bfme-agent\.ps1' -and $_.ProcessId -ne $PID })
+    if ($old.Count -gt 0) {
+        foreach ($proc in $old) { try { Stop-Process -Id $proc.ProcessId -Force } catch { } }
+        Say ("  старый агент остановлен (процессов: {0})" -f $old.Count) 'DarkGray'
+        Start-Sleep -Milliseconds 800
+    }
+
     Head '6/6 автозапуск и self test'
     if (-not $NoInstallTask) {
         try {
