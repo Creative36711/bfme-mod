@@ -22,7 +22,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('setup', 'run', 'stop', 'status', 'selftest')]
+    [ValidateSet('setup', 'run', 'stop', 'status', 'selftest', 'update')]
     [string]$Mode = 'setup',
 
     [string]$Repo = 'Creative36711/bfme-mod',
@@ -48,6 +48,11 @@ $GameDir     = 'C:\RotWK'
 $GameExe     = 'C:\RotWK\lotrbfme2ep1.exe'
 $ResultBranch = 'agent-results'
 $TaskName    = 'BFME map bridge agent'
+$AgentVersion = '2026-11-29.3'
+$HereDir     = $PSScriptRoot
+if (-not $HereDir -and $MyInvocation -and $MyInvocation.MyCommand.Path) {
+    $HereDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+}
 
 # ---------------------------------------------------------------- console ----
 function Say {
@@ -64,6 +69,21 @@ function Ask($prompt, $default) {
     return $v.Trim().Trim('"')
 }
 
+function Get-LogPath {
+    <# Лог рядом со скриптом, если папка доступна на запись, иначе в профиле.
+       Так видно, что именно запустилось: \"из C:\Projects\bfme-mod\agent\" или
+       из копии в %USERPROFILE%\bfme-mod\agent. #>
+    if ($HereDir) {
+        try {
+            $p = Join-Path $HereDir 'logs\agent.log'
+            $parent = Split-Path $p -Parent
+            if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+            return $p
+        } catch { }
+    }
+    return $LogPath
+}
+
 function Log {
     param([string]$Message, [string]$Level = 'info')
     $line = '{0}  [{1}] {2}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $Level, $Message
@@ -74,10 +94,11 @@ function Log {
         elseif ($Level -eq 'warn') { $color = 'Yellow' }
         Say $line $color
     }
+    $out = Get-LogPath
     try {
-        $dir = Split-Path $LogPath -Parent
+        $dir = Split-Path $out -Parent
         if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-        Add-Content -Path $LogPath -Value $line -Encoding UTF8
+        Add-Content -Path $out -Value $line -Encoding UTF8
     } catch { }
 }
 
@@ -526,6 +547,8 @@ function Send-Heartbeat {
         hostname = $env:COMPUTERNAME; os = [Environment]::OSVersion.VersionString
         installed = $true; bfme_root = $GameDir; map_dir = $dir
         map_size = $(if (Test-Path $ini) { [int](Get-Item $ini).Length } else { 0 })
+        agent_version = $AgentVersion
+        agent_mode = "run:$HereDir"
         last_seen = (Get-Date).ToUniversalTime().ToString('o')
     }
     $json = ($row | ConvertTo-Json -Compress)
@@ -555,8 +578,11 @@ function Send-TaskResultSupabase {
     $headers = @{ apikey = $Sb.key; Authorization = "Bearer $($Sb.key)"; Prefer = 'return=representation' }
     Invoke-RestMethod -Method POST -Uri (($Sb.url.TrimEnd('/')) + '/rest/v1/task_results') `
         -Headers $headers -ContentType 'application/json' -Body $json | Out-Null
+    # статус задачи = ok|error|rejected (в схеме tasks эти значения разрешены),
+    # сам отчёт кладём в tasks.result, чтобы его было видно без второй таблицы
+    $patch = @{ status = $Result.status; result = $Result } | ConvertTo-Json -Depth 12 -Compress
     Invoke-RestMethod -Method PATCH -Uri (($Sb.url.TrimEnd('/')) + "/rest/v1/tasks?id=eq.$($Task.id)") `
-        -Headers $headers -ContentType 'application/json' -Body (@{ status = $Result.status } | ConvertTo-Json -Compress) | Out-Null
+        -Headers $headers -ContentType 'application/json' -Body $patch | Out-Null
 }
 
 # ---------------------------------------------------------------- execution ---
@@ -683,6 +709,34 @@ function Send-LocalHeartbeat {
     ($info | ConvertTo-Json) | Set-Content -Path (Join-Path $AgentHome 'last_seen.json') -Encoding UTF8
 }
 
+function Receive-SupabaseTask {
+    <# Задача из 'tasks' без RPC claim_task: агент работает и с anon-ключом.
+       Берём новейшую queued-задачу и снимаем её с очереди условным PATCH
+       (фильтр status=eq.queued), поэтому две копии агента не возьмут одно и то же. #>
+    param($Sb)
+    $h = @{ apikey = $Sb.key; Authorization = "Bearer $($Sb.key)" }
+    $base = ($Sb.url.TrimEnd('/')) + '/rest/v1/tasks'
+    $q = '?select=*&status=eq.queued&order=created_at.asc&limit=1'
+    $rows = @()
+    try { $rows = @(Invoke-RestMethod -Uri ($base + $q) -Headers $h -Method GET) } catch {
+        Log "tasks: $($_.Exception.Message)" 'warn'
+        return $null
+    }
+    if ($rows.Count -eq 0 -or $null -eq $rows[0]) { return $null }
+    $task = $rows[0]
+    # условный захват: PATCH пройдёт, только если статус всё ещё queued
+    $h2 = @{ apikey = $Sb.key; Authorization = "Bearer $($Sb.key)"; Prefer = 'return=representation' }
+    $patch = @{ status = 'claimed'; claimed_by = $env:COMPUTERNAME; claimed_at = (Get-Date).ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress
+    try {
+        $got = @(Invoke-RestMethod -Uri ($base + '?id=eq.' + $task.id + '&status=eq.queued') -Headers $h2 -Method PATCH -ContentType 'application/json' -Body $patch)
+    } catch {
+        Log "захват задачи: $($_.Exception.Message)" 'warn'
+        return $null
+    }
+    if ($got.Count -eq 0) { return $null }   # кто-то успел раньше
+    return $task
+}
+
 function Get-AgentStatus {
     $cfg = Load-Config
     $task = $null
@@ -730,6 +784,7 @@ function Invoke-GitHubPoll {
 function Invoke-SupabasePoll {
     param($Sb)
     $task = Get-CurrentTaskSupabase $Sb
+    if (-not $task) { $task = Receive-SupabaseTask $Sb }
     if (-not $task) { return }
     Log "задача из Supabase: $($task.kind) $($task.title)" 'ok'
     $res = Invoke-Task -Task $task -Name "task-$($task.id)"
@@ -777,6 +832,15 @@ function Mode-Setup {
     $Token = $plain
 
     Head '4/6 код моста'
+    # если скрипт запущен из скачанного репозитория (например C:\Projects\bfme-mod),
+    # рабочая копия должна быть именно там: иначе git pull и update тянут разные папки
+    if ($HereDir -and (Test-Path (Join-Path (Split-Path -Parent $HereDir) 'agent\bfme-agent.ps1'))) {
+        $fromRepo = Split-Path -Parent $HereDir
+        if (-not $RepoDir -or $RepoDir -ne $fromRepo) {
+            if ($RepoDir) { Say ("  скрипт запущен из {0}; беру эту папку вместо {1}" -f $fromRepo, $RepoDir) 'DarkGray' }
+            $RepoDir = $fromRepo
+        }
+    }
     if (-not $RepoDir) { if ($oldRepo) { $RepoDir = $oldRepo } else { $RepoDir = $DefaultRepo } }
     try { Sync-RepoFiles -Target $RepoDir -Repo $Repo -Ref $Ref; Ok "рабочая копия: $RepoDir" }
     catch { Err "не смог скачать код: $($_.Exception.Message)"; Read-Host 'Enter'; return 1 }
@@ -810,13 +874,22 @@ function Mode-Setup {
     Mode-SelfTest
 
     if (-not $NoInstallTask) {
-        try { Start-AgentBackground; Ok 'агент запущен в фоне' } catch { Warn2 "не смог запустить агент: $($_.Exception.Message)" }
+        try {
+        Start-AgentBackground
+        Start-Sleep -Seconds 2
+        $alive = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -and $_.CommandLine -match 'bfme-agent\.ps1' }).Count
+        if ($alive -gt 0) { Ok ("агент работает в фоне (процессов: {0})" -f $alive) }
+        else { Warn2 'процесс агента не виден; проверь status.bat и лог' }
+    } catch { Warn2 "не смог запустить агент: $($_.Exception.Message)" }
     }
 
     Head 'готово'
     Say '  Больше ничего запускать не нужно: агент работает в фоне и стартует при входе в Windows.' 'White'
-    Say ("  Логи: {0}" -f $LogPath) 'DarkGray'
-    Say '  Остановить: agent-stop.bat' 'DarkGray'
+    Say ("  Логи: {0}" -f (Get-LogPath)) 'DarkGray'
+    Say ("  Код:  {0}" -f $HereDir) 'DarkGray'
+    Say '  Проверить:  status.bat' 'DarkGray'
+    Say '  Остановить: stop.bat' 'DarkGray'
     Say ''
     Read-Host '  Enter - закрыть'
     return 0
@@ -833,7 +906,18 @@ function Mode-SelfTest {
     $ini = Join-Path $dir 'map.ini'
     Say ("  карта   : {0} ({1} строк)" -f $dir, $(if (Test-Path $ini) { @([regex]::Split((Read-IniText $ini), "`r`n|`n|`r")).Count } else { 0 }))
     Say ("  игра    : {0} -> {1}" -f $GameExe, $(if (Test-Path $GameExe) { 'есть' } else { 'НЕТ' }))
-    Say ("  Supabase: {0}" -f $(if (Get-SupabaseCfg) { 'настроен' } else { 'нет' }))
+    $sb = Get-SupabaseCfg
+    Say ("  Supabase: {0}" -f $(if ($sb) { 'настроен' } else { 'нет' }))
+    if ($sb) {
+        try {
+            $h = @{ apikey = $sb.key; Authorization = "Bearer $($sb.key)" }
+            $rows = @(Invoke-RestMethod -Uri (($sb.url.TrimEnd('/')) + '/rest/v1/tasks?select=id&limit=1') -Headers $h -Method GET)
+            Ok ("  канал Supabase: вижу очередь задач (строк: {0})" -f $rows.Count)
+        } catch {
+            Warn2 "Supabase не пускает: $($_.Exception.Message)"
+            Warn2 'нужен ключ service_role (Project Settings -> API Keys -> secret), anon не пройдёт RLS'
+        }
+    }
     if (-not $Token) { Err 'нет токена'; return 1 }
     try {
         $me = Invoke-RestMethod -Uri 'https://api.github.com/user' -Headers @{ Authorization = "Bearer $Token"; 'User-Agent' = 'bfme-agent' }
@@ -855,6 +939,15 @@ function Mode-SelfTest {
 
 function Mode-Run {
     $script:Quiet = $true
+    # один экземпляр на пользователя: setup может стартовать агент, а планировщик
+    # в этот же момент поднять второй. Две копии дрались бы за seen.json и лог.
+    $mutex = New-Object System.Threading.Mutex($false, 'bfme-agent-bridge')
+    $mine = $false
+    try { $mine = $mutex.WaitOne(0) } catch { $mine = $false }
+    if (-not $mine) {
+        Log 'агент уже запущен (второй экземпляр не нужен)' 'warn'
+        return 0
+    }
     $cfg = Load-Config
     if (-not $cfg) { Log 'нет config.json - запусти setup.bat' 'error'; return 1 }
     if (-not $Token) { $Token = $cfg.github_token }
@@ -879,6 +972,7 @@ function Mode-Run {
         if ($Once) { break }
         Start-Sleep -Seconds $interval
     } while ($true)
+    if ($mine) { try { $mutex.ReleaseMutex() } catch { } }
     return 0
 }
 
@@ -960,11 +1054,35 @@ function Mode-Status {
     return 0
 }
 
+function Mode-Update {
+    Head 'обновление кода агента'
+    $r = Invoke-SelfUpdate @{}
+    Say ('  ' + $r.output)
+    Say ''
+    Say ("  файл агента: {0}" -f (Join-Path (Get-RepoDirOf) 'agent\bfme-agent.ps1')) 'DarkGray'
+    Say ''
+    Say '  если файл агента обновился, автозапуск подхватит его при следующем входе;' 'DarkGray'
+    Say '  чтобы применить сразу: stop.bat, затем setup.bat' 'DarkGray'
+    Say ''
+    return 0
+}
+
 # --------------------------------------------------------------------- main --
+try {
 switch ($Mode) {
     'setup' { exit (Mode-Setup) }
     'run'   { exit (Mode-Run) }
     'stop'  { exit (Mode-Stop) }
     'status' { exit (Mode-Status) }
     'selftest' { exit (Mode-SelfTest) }
+    'update' { exit (Mode-Update) }
+}
+} catch {
+    Log ("НЕОЖИДАННАЯ ОШИБКА: {0}" -f $_.Exception.Message) 'error'
+    Log ($_.ScriptStackTrace) 'error'
+    Write-Host ''
+    Say ("  ошибка: {0}" -f $_.Exception.Message) 'Red'
+    Say ("  лог: {0}" -f (Get-LogPath)) 'DarkGray'
+    if ($Mode -ne 'run') { Read-Host '  Enter - закрыть' }
+    exit 1
 }

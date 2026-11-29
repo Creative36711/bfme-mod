@@ -17,6 +17,8 @@ jobs:
         run: python tools/mapini/tests/test_sageini.py
       - name: unit tests (big)
         run: python tools/big/tests/test_big.py
+      - name: unit tests (faction patch)
+        run: python tools/mapini/tests/test_faction_patch.py
       - name: unit tests (map edit)
         run: python tools/agent/tests/test_mapedit.py
       - name: powershell parses cleanly

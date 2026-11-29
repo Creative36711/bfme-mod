@@ -1,50 +1,21 @@
 {
   "id": "010-isengard-money-hero",
-  "note": "Обновиться из main, затем правка: Изенгарду StartMoney = 4000 и убрать Сарумана из героев, затем запуск игры с проверкой на вылет.",
+  "note": "Приёмочный кейс. Изенгарду стартовые деньги 4000 и убрать Сарумана из героев. Список героев берётся из настоящего playertemplate.ini мода, а не угадывается: faction_patch.py находит .big, вытаскивает блок FactionIsengard и переносит в map.ini только изменённые строки. В конце запуск игры: успех = стартовала и не вылетела.",
   "steps": [
     {
       "action": "update"
     },
     {
-      "action": "map_token",
-      "ops": [
-        {
-          "type": "PlayerTemplate",
-          "object": "FactionIsengard",
-          "key": "BuildableHeroesMP",
-          "remove": [
-            "IsengardSaruman"
-          ]
-        }
-      ]
-    },
-    {
-      "action": "map_token",
-      "ops": [
-        {
-          "type": "PlayerTemplate",
-          "object": "FactionIsengard",
-          "key": "BuildableRingHeroesMP",
-          "remove": [
-            "IsengardSaruman"
-          ]
-        }
-      ]
-    },
-    {
-      "action": "map_set",
-      "ops": [
-        {
-          "type": "PlayerTemplate",
-          "object": "FactionIsengard",
-          "key": "StartMoney",
-          "value": "4000",
-          "create": true
-        }
-      ]
+      "action": "ps",
+      "code": "$r = Join-Path $env:USERPROFILE 'bfme-mod'; if (-not (Test-Path $r)) { $r = 'C:\\Projects\\bfme-mod' }; & python (Join-Path $r 'tools\\mapini\\faction_patch.py') --faction FactionIsengard --start-money 4000 --drop-hero IsengardSaruman 2>&1 | Out-String"
     },
     {
       "action": "lint"
+    },
+    {
+      "action": "map_read",
+      "type": "PlayerTemplate",
+      "block": "FactionIsengard"
     },
     {
       "action": "build",
