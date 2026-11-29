@@ -32,6 +32,8 @@ BLOCK_TYPES = (
 )
 
 BLOCK_TYPE_RE = re.compile(r'^(%s)\s+\S+' % '|'.join(BLOCK_TYPES), re.I)
+# `Behavior = Body ModuleTag_X` — заголовок модуля (два и более слов после =)
+MODULE_HEADER_EQ_RE = re.compile(r'^(Behavior|Draw|ClientBehavior|Weapon|Body|Module)\s*=\s*\S+\s+\S+', re.I)
 MODULE_HEADER_RE = re.compile(r'^(Object|Module|Behavior|Draw|Body|Armor|ExperienceLevel|'
                               r'LocomotorSet|WeaponSet|ClientBehavior|Weapon)\s+\S+', re.I)
 MODULE_EQ_RE = re.compile(r'^(Behavior|Draw|ClientBehavior|Weapon)\s*=', re.I)
@@ -88,6 +90,16 @@ def block_span(lines: list[str], name: str, block_type: str = 'Object',
     return spans[min(occurrence, len(spans) - 1)]
 
 
+def is_block_header(line: str) -> bool:
+    """Строка открывает блок? Учитывает `Object Foo 2` и `Behavior = Body ModuleTag_X`."""
+    t = line.strip()
+    if not t or t.startswith(';') or t.startswith('//') or END_RE.match(t):
+        return False
+    if re.search(r'=(?!=)', t):
+        return bool(MODULE_HEADER_EQ_RE.match(t))
+    return bool(re.match(r'^(%s)\s+\S+' % '|'.join(BLOCK_TYPES), t, re.I))
+
+
 def body_indexes(lines: list[str], span: tuple[int, int]) -> list[int]:
     """Индексы строк, лежащих непосредственно в блоке (не во вложенных модулях)."""
     out: list[int] = []
@@ -122,8 +134,7 @@ def balance_report(lines: list[str]) -> list[str]:
                 problems.append(f'line {i + 1}: лишний End')
                 depth = 0
             continue
-        if (re.match(r'^(%s)\s+\S+\s*$' % '|'.join(BLOCK_TYPES), t, re.I)
-                or MODULE_EQ_RE.match(t)):
+        if is_block_header(t):
             depth += 1
     if depth:
         problems.append(f'незакрытых блоков: {depth}')
@@ -196,6 +207,7 @@ def apply_ops(path: str, ops: list[dict], backup: bool = True) -> dict:
         return {'status': 'error', 'output': f'нет файла {path}'}
     original = read_text(path)
     lines = split_lines(original)
+    original_lines = list(lines)
     report: list[str] = []
     changed = False
 
@@ -213,16 +225,19 @@ def apply_ops(path: str, ops: list[dict], backup: bool = True) -> dict:
     if not changed:
         return {'status': 'ok', 'changed': False, 'output': '\n'.join(report)}
 
-    problems = balance_report(lines)
-    if problems:
+    before = balance_report(original_lines)
+    after = balance_report(lines)
+    if len(after) > len(before):
         return {'status': 'rejected', 'changed': False,
-                'output': '\n'.join(report) + '\nПРОВЕРКА НЕ ПРОЙДЕНА, файл не тронут:\n'
-                          + '\n'.join(problems)}
+                'output': '\n'.join(report) + '\nПРАВКА УХУДШИЛА БАЛАНС БЛОКОВ, файл не тронут:\n'
+                          + '\n'.join(after)}
 
     text = '\r\n'.join(lines)
     bak = write_text(path, text, backup)
+    note = f'\n(в файле уже было замечаний: {len(before)} — это нормально для карт)' \
+        if before else ''
     return {'status': 'ok', 'changed': True, 'backup': bak,
-            'output': '\n'.join(report) + f'\nзаписано: {path}'}
+            'output': '\n'.join(report) + f'\nзаписано: {path}' + note}
 
 
 def lint(path: str) -> dict:

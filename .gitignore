@@ -5,3 +5,5 @@ _agent-backup/
 __pycache__/
 *.pyc
 .venv/
+config/supabase.json
+config/supabase.json

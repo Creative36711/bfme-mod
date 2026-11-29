@@ -1,0 +1,5 @@
+{
+  "_comment": "Скопируй в config/supabase.json и вставь secret-ключ проекта bfme-bridge. После этого агент будет слать heartbeat в Supabase (видно ПК без коммитов). Файл с ключом в git не коммитится.",
+  "url": "https://exkecvzxmlqkerrgngfp.supabase.co",
+  "key": "sb_secret_..."
+}

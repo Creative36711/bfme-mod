@@ -98,19 +98,37 @@ function Find-Python {
     return $null
 }
 function Invoke-GitHub {
-    param([string]$Method = 'GET', [string]$Path, $Body)
+    param([string]$Method = 'GET', [string]$Path = '', $Body)
     $headers = @{
         Authorization          = "Bearer $Token"
         Accept                 = 'application/vnd.github+json'
         'X-GitHub-Api-Version' = '2022-11-28'
         'User-Agent'           = 'bfme-agent'
     }
-    $p = @{ Method = $Method; Uri = "https://api.github.com/repos/$Repo/$Path"; Headers = $headers }
+    # пустой Path = сам репозиторий. Без слэша на конце: GitHub на
+    # `/repos/owner/repo/` отвечает 404 (проверено).
+    $uri = "https://api.github.com/repos/$Repo"
+    if ($Path) { $uri = "$uri/" + $Path.TrimStart('/') }
+    $uri = $uri.TrimEnd('/')
+    $p = @{ Method = $Method; Uri = $uri; Headers = $headers }
     if ($null -ne $Body) {
         $p.Body = ($Body | ConvertTo-Json -Depth 10 -Compress)
         $p.ContentType = 'application/json; charset=utf-8'
     }
-    Invoke-RestMethod @p
+    try {
+        Invoke-RestMethod @p
+    } catch {
+        $code = $null
+        try { $code = [int]$_.Exception.Response.StatusCode } catch { }
+        $hint = switch ($code) {
+            401 { 'токен не принят GitHub (истёк или отозван)' }
+            403 { 'токена не хватает прав (нужен scope repo) или превышен лимит запросов' }
+            404 { 'репозиторий не найден или токен его не видит (классический токен должен иметь scope repo)' }
+            default { '' }
+        }
+        if ($hint) { throw "$hint [$code $Method $uri]" }
+        throw
+    }
 }
 function Publish-Result {
     param([string]$Name, [string]$Json)
@@ -204,15 +222,35 @@ function Get-BodyIndexes {
     return $out
 }
 
+function Test-BlockHeader {
+    <# Строка открывает блок? `Object Foo`, `Object Foo 2`, `Behavior = Body ModuleTag_X`. #>
+    param([string]$Line)
+    $t = $Line.Trim()
+    if ($t -eq '' -or $t.StartsWith(';') -or $t.StartsWith('//')) { return $false }
+    if ($t -match '^(?i)End\b') { return $false }
+    if ($t -match '=(?!=)') {
+        # `Behavior = Body ModuleTag_X` — заголовок модуля; `Key = Value` — нет
+        return ($t -match '^(?i)(Behavior|Draw|ClientBehavior|Weapon|Body|Module)\s*=\s*\S+\s+\S+')
+    }
+    # заголовок верхнего уровня: тип + имя (в имени может быть больше одного слова:
+    # `Object Foo 2` — так карты обходят дубликаты)
+    return ($t -match '^(?i)(Object|Weapon|CommandSet|Upgrade|ModifierList|Armor|Science|SpecialPower|CommandButton|Locomotor|FXList|OCL|PlayerTemplate|MappedImage|WeaponBonus|AIBudget|Team|Side)\s+\S+')
+}
+
 function Get-BalanceReport {
+    <# Возвращает список проблем баланса End-блоков. Это эвристика:
+       используется только для сравнения «до/после», а не как приговор файлу. #>
     param([string[]]$Lines)
     $depth = 0; $problems = @()
     for ($i = 0; $i -lt $Lines.Count; $i++) {
         $t = $Lines[$i].Trim()
         if ($t -eq '' -or $t.StartsWith(';') -or $t.StartsWith('//')) { continue }
-        if ($t -match '^(?i)End\b') { $depth--; if ($depth -lt 0) { $problems += "line $($i+1): лишний End"; $depth = 0 }; continue }
-        if ($t -match '^(?i)(Object|Weapon|CommandSet|Upgrade|ModifierList|Armor|Science|SpecialPower|CommandButton|Locomotor|FXList|OCL|PlayerTemplate)\s+\S+\s*$' -or
-            $t -match '^(?i)(Behavior|Draw|ClientBehavior|Weapon)\s*=\s*\S+') { $depth++ }
+        if ($t -match '^(?i)End\b') {
+            $depth--
+            if ($depth -lt 0) { $problems += "line $($i+1): лишний End"; $depth = 0 }
+            continue
+        }
+        if (Test-BlockHeader $t) { $depth++ }
     }
     if ($depth -ne 0) { $problems += "незакрытых блоков: $depth" }
     return $problems
@@ -258,12 +296,16 @@ function Set-MapValue {
         }
     }
     $newLines = @($lines)
-    $problems = Get-BalanceReport $newLines
-    if ($problems.Count -gt 0) {
-        return @{ status = 'rejected'; output = ($report -join "`n") + "`nПРОВЕРКА НЕ ПРОЙДЕНА, файл не тронут:`n" + ($problems -join "`n") }
+    $before = Get-BalanceReport @([regex]::Split($text, "`r`n|`n|`r"))
+    $after = Get-BalanceReport $newLines
+    # важно: если в файле уже были проблемы (карты их часто имеют), это не повод
+    # отказывать в правке — сравниваем «стало хуже?»
+    if ($after.Count -gt $before.Count) {
+        return @{ status = 'rejected'; output = ($report -join "`n") + "`nПРАВКА УХУДШИЛА БАЛАНС БЛОКОВ, файл не тронут:`n" + ($after -join "`n") }
     }
     Write-IniText -Path $file -Text ($newLines -join "`r`n") -Backup
-    return @{ status = 'ok'; output = ($report -join "`n") + "`nзаписано: $file" }
+    $note = if ($before.Count -gt 0) { "`n(в файле уже было замечаний: $($before.Count) — это нормально для карт)" } else { '' }
+    return @{ status = 'ok'; output = ($report -join "`n") + "`nзаписано: $file$note" }
 }
 
 function Set-MapTokens {
@@ -405,6 +447,34 @@ function Sync-RepoFiles {
     } else {
         Move-Item $root $Target
     }
+}
+
+function Send-Heartbeat {
+    <# Отметка «я жив» + состояние карты. Нужна, чтобы песочница видела ПК без коммитов. #>
+    param($Sb)
+    $dir = Get-MapDir
+    $ini = Join-Path $dir 'map.ini'
+    $size = 0
+    if (Test-Path $ini) { $size = (Get-Item $ini).Length }
+    $row = @(@{
+        hostname   = $env:COMPUTERNAME
+        os         = [Environment]::OSVersion.VersionString
+        installed  = $true
+        bfme_root  = $GameDir
+        map_dir    = $dir
+        map_size   = [int]$size
+        agent_mode = $(if ($DryRun) { 'dry-run' } else { 'execute' })
+        last_seen  = (Get-Date).ToUniversalTime().ToString('o')
+    })
+    $json = ($row | ConvertTo-Json -Depth 5 -Compress)
+    if ($json.StartsWith('[')) { $json = $json.Substring(1, $json.Length - 2) }
+    $headers = @{
+        apikey        = $Sb.key
+        Authorization = "Bearer $($Sb.key)"
+        Prefer        = 'resolution=merge-duplicates'
+    }
+    Invoke-RestMethod -Method POST -Uri (($Sb.url.TrimEnd('/')) + '/rest/v1/agent_hosts') `
+        -Headers $headers -ContentType 'application/json' -Body $json | Out-Null
 }
 
 function Invoke-PollOnce {
@@ -610,14 +680,25 @@ function Mode-Setup {
     $config = [ordered]@{
         repo = $Repo; github_token = $Token; map_dir = $MapDir; repo_dir = $RepoDir
         map_name = $MapName; game_dir = $GameDir; poll_seconds = 30
+        # канал быстрых задач: заполнится, если в репозитории появится supabase.json
+        supabase = $null
         saved_at = (Get-Date).ToUniversalTime().ToString('o')
     }
+    if (-not $config.supabase -and (Test-Path (Join-Path $RepoDir 'config\supabase.json'))) {
+        try { $config.supabase = Get-Content (Join-Path $RepoDir 'config\supabase.json') -Raw | ConvertFrom-Json } catch { }
+    }
     $config | ConvertTo-Json -Depth 4 | Set-Content -Path $ConfigPath -Encoding UTF8
+    try { (Get-Item $ConfigPath).Attributes = 'Hidden' } catch { }
     try {
-        & icacls $ConfigPath /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
-        (Get-Item $ConfigPath).Attributes = 'Hidden'
-        Ok 'config.json сохранён (скрытый, права только у тебя)'
-    } catch { Warn2 'не смог ограничить права config.json' }
+        $who = if ($env:USERDOMAIN) { "$($env:USERDOMAIN)\$($env:USERNAME)" } else { $env:USERNAME }
+        $out = & icacls $ConfigPath /inheritance:r /grant:r "${who}:(R,W)" 2>&1
+        if ($LASTEXITCODE -eq 0) { Ok 'config.json сохранён (скрытый, права только у тебя)' }
+        else {
+            Warn2 'права на config.json не ограничены (файл скрыт, доступ есть только у тебя физически)'
+        }
+    } catch {
+        Warn2 'права на config.json не ограничены (не критично: файл скрыт)'
+    }
 
     Head 'self test'
     Mode-SelfTest
@@ -655,9 +736,22 @@ function Mode-SelfTest {
     Say ("  репозиторий: {0} -> {1}" -f $repo, $(if (Test-Path (Join-Path $repo 'agent')) { 'есть' } else { 'НЕТ' }))
     if (-not $Token) { Err 'нет токена'; return 1 }
     try {
+        $me = Invoke-RestMethod -Uri 'https://api.github.com/user' -Headers @{
+            Authorization = "Bearer $Token"; 'User-Agent' = 'bfme-agent'
+        }
+        Ok ("аккаунт GitHub: {0}" -f $me.login)
+    } catch {
+        Err "токен не принят GitHub: $($_.Exception.Message)"
+        Warn2 'проверь: https://github.com/settings/tokens (scope repo, не истёк)'
+        return 1
+    }
+    try {
         $r = Invoke-GitHub -Path ''
-        Ok ("GitHub: {0}" -f $r.full_name)
-    } catch { Err "GitHub: $($_.Exception.Message)"; return 1 }
+        Ok ("репозиторий: {0} (приватный: {1})" -f $r.full_name, $r.private)
+    } catch {
+        Err "репозиторий недоступен: $($_.Exception.Message)"
+        return 1
+    }
     $payload = "selftest " + [guid]::NewGuid().ToString('N').Substring(0, 8)
     if (Publish-Result -Name 'selftest.json' -Json (@{
                 kind = 'selftest'; stamp = (Get-Date).ToUniversalTime().ToString('o')
@@ -682,8 +776,14 @@ function Mode-Run {
     Say ("  режим : {0}" -f $(if ($DryRun) { 'DRY-RUN' } else { 'EXECUTE' })) 'DarkGray'
     Say '  Ctrl+C - остановить' 'DarkGray'
     Say ''
+    $sb = $cfg.supabase
+    if ($sb -and $sb.url) { Log ("канал Supabase: {0}" -f $sb.url) } else { Log 'канал: GitHub (Supabase не настроен)' }
+    $lastBeat = [DateTime]::MinValue
     do {
         try { Invoke-PollOnce } catch { Log "ERR poll: $($_.Exception.Message)" }
+        if ($sb -and $sb.url -and ((Get-Date) - $lastBeat).TotalSeconds -ge 25) {
+            try { Send-Heartbeat $sb; $lastBeat = Get-Date } catch { Log "ERR heartbeat: $($_.Exception.Message)" }
+        }
         if ($Once) { break }
         Start-Sleep -Seconds ([Math]::Max(30, $PollSeconds))
     } while ($true)

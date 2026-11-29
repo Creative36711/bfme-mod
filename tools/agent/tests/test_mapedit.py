@@ -149,6 +149,49 @@ def test_powershell_and_python_agree(tmpdir):
     assert '\r\n' in text, 'ps1 должен быть в CRLF'
 
 
+DUPLICATE_BLOCKS = """; карта с дублями блоков и лишним End (так бывает в map.ini)
+Object GondorFighter
+End
+Object GondorFighter 2
+    BountyValue = 5
+End
+End
+PlayerTemplate FactionIsengard
+    StartMoney = 0
+    BuildableHeroesMP = CreateAHero IsengardLurtz IsengardSaruman
+End
+"""
+
+
+def test_duplicate_block_names_are_recognised(tmpdir):
+    """`Object Foo 2` — легальный трюк карт, баланс блоков не должен ломаться."""
+    p = tmpfile(tmpdir, DUPLICATE_BLOCKS)
+    problems = mapedit.balance_report(mapedit.split_lines(DUPLICATE_BLOCKS))
+    assert len(problems) == 1, problems           # только настоящий лишний End
+    assert 'лишний End' in problems[0]
+
+
+def test_edit_allowed_on_file_with_preexisting_problems(tmpdir):
+    """Старые огрехи файла не должны блокировать правку — только новые."""
+    p = tmpfile(tmpdir, DUPLICATE_BLOCKS)
+    res = mapedit.apply_ops(p, [{'op': 'set', 'type': 'PlayerTemplate',
+                                 'object': 'FactionIsengard', 'key': 'StartMoney',
+                                 'value': '4000'}])
+    assert res['status'] == 'ok' and res['changed']
+    assert 'StartMoney = 4000' in mapedit.read_text(p)
+    assert 'уже было замечаний' in res['output']
+
+
+def test_module_header_is_not_a_value_line(tmpdir):
+    """`Behavior = Body ModuleTag_X` открывает блок, а `Key = Value` — нет."""
+    src = ('Object Foo\n'
+           '    Behavior = Body ModuleTag_Body\n'
+           '        MaxHealth = 100\n'
+           '    End\n'
+           'End\n')
+    assert mapedit.balance_report(mapedit.split_lines(src)) == []
+
+
 if __name__ == '__main__':
     failed = 0
     with tempfile.TemporaryDirectory() as td:
