@@ -48,7 +48,7 @@ $GameDir     = 'C:\RotWK'
 $GameExe     = 'C:\RotWK\lotrbfme2ep1.exe'
 $ResultBranch = 'agent-results'
 $TaskName    = 'BFME map bridge agent'
-$AgentVersion = '2026-11-30.1'
+$AgentVersion = '2026-11-30.2'
 $HereDir     = $PSScriptRoot
 if (-not $HereDir -and $MyInvocation -and $MyInvocation.MyCommand.Path) {
     $HereDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -734,7 +734,7 @@ function Invoke-Step {
         'build'     { Invoke-GameBuild $Step }
         'file'      { Set-FileFromRepo $Step }
         'pull'      { Send-FileToRepo $Step }
-        'ps'        { @{ status = 'ok'; output = (& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $Step.code 2>&1 | Out-String) } }
+        'ps'        { Invoke-PsStep $Step }
         'python'    { Invoke-PythonStep $Step }
         'download'  { Invoke-DownloadStep $Step }
         'update'    { Invoke-SelfUpdate $Step }
@@ -763,6 +763,38 @@ function Invoke-SelfUpdate {
         $ErrorActionPreference = $old
         return @{ status = 'error'; output = "обновление не удалось: $($_.Exception.Message)" }
     }
+}
+
+function Invoke-PsStep {
+    <# Выполнить PowerShell-код и вернуть вывод в UTF-8.
+
+       Раньше код уходил в `-Command` и результат читался в кодировке консоли:
+       кириллица в выводе превращалась в '?????'. Теперь код пишется в файл
+       (UTF-8 с BOM), а stdout/stderr дочернего процесса читаются как UTF-8. #>
+    param($Step)
+    if (-not (Test-Path $AgentHome)) { New-Item -ItemType Directory -Path $AgentHome -Force | Out-Null }
+    $tmp = Join-Path $AgentHome '.tmp_step.ps1'
+    $head = "[Console]::OutputEncoding = [Text.Encoding]::UTF8`n" +
+            "$OutputEncoding = [Text.Encoding]::UTF8`n"
+    [IO.File]::WriteAllText($tmp, $head + [string]$Step.code, (New-Object Text.UTF8Encoding($true)))
+
+    $ps = Join-Path $PSHOME 'powershell.exe'
+    if (-not (Test-Path $ps)) { $ps = 'powershell.exe' }
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $ps
+    $psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$tmp`""
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
+    $p = [Diagnostics.Process]::Start($psi)
+    $out = $p.StandardOutput.ReadToEnd()
+    $err = $p.StandardError.ReadToEnd()
+    $p.WaitForExit(600000) | Out-Null
+    $text = $out
+    if ($err) { $text = $text + "`n[stderr]`n" + $err }
+    return @{ status = $(if ($p.ExitCode -eq 0) { 'ok' } else { 'error' }); output = $text.Trim(); exit_code = $p.ExitCode }
 }
 
 function Invoke-PythonStep {
