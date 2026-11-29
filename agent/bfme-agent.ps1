@@ -22,7 +22,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('setup', 'run', 'stop', 'status', 'selftest', 'update')]
+    [ValidateSet('setup', 'run', 'stop', 'status', 'selftest', 'update', 'ensure')]
     [string]$Mode = 'setup',
 
     [string]$Repo = 'Creative36711/bfme-mod',
@@ -48,7 +48,7 @@ $GameDir     = 'C:\RotWK'
 $GameExe     = 'C:\RotWK\lotrbfme2ep1.exe'
 $ResultBranch = 'agent-results'
 $TaskName    = 'BFME map bridge agent'
-$AgentVersion = '2026-11-30.6'
+$AgentVersion = '2026-11-30.7'
 $HereDir     = $PSScriptRoot
 if (-not $HereDir -and $MyInvocation -and $MyInvocation.MyCommand.Path) {
     $HereDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -1236,6 +1236,7 @@ function Mode-Run {
             Log 'код обновился — перезапускаю агент, чтобы работала новая версия' 'ok'
             $script:RestartAfterTask = $false
             if ($mine) { try { $mutex.ReleaseMutex() } catch { } }
+            Start-Sleep -Milliseconds 300
             try { Start-AgentBackground } catch { Log ("перезапуск не удался: " + $_.Exception.Message) 'error' }
             return 0
         }
@@ -1257,8 +1258,9 @@ function Install-AgentTask {
     $workDir = if ($scriptPath -match '\\agent\\') { Split-Path -Parent $scriptPath } else { $AgentHome }
     $action = New-ScheduledTaskAction -Execute $ps -Argument $arg -WorkingDirectory $workDir
     # два триггера: вход в систему и каждые 15 минут (если процесс упал или его убили)
-    # ВНИМАНИЕ: в спланированном задании не должно быть цикла или ожидания ввода —
-    # задача с триггером повторения не запустится, пока жива предыдущая.
+    # Основная задача: автозапуск при входе (внутри — бесконечный цикл).
+    # ВНИМАНИЕ: в ней не должно быть ожидания ввода; повторяющаяся задача с циклом
+    # не запустится, пока жива предыдущая.
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
@@ -1266,20 +1268,55 @@ function Install-AgentTask {
     $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings `
         -Principal $principal -Description 'BFME map bridge agent' -Force | Out-Null
+
+    # Сторож: каждые 10 минут проверяет, жив ли агент, и поднимает его. Он короткий
+    # (без цикла и без ввода), поэтому повторение не блокируется.
+    $watchArg = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`" ensure"
+    $watchAction = New-ScheduledTaskAction -Execute $ps -Argument $watchArg -WorkingDirectory $workDir
+    $watchTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+        -RepetitionInterval (New-TimeSpan -Minutes 10)
+    $watchSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName "$TaskName watchdog" -Action $watchAction -Trigger $watchTrigger `
+        -Settings $watchSettings -Principal $principal -Description 'BFME map bridge agent watchdog' -Force | Out-Null
 }
 
 function Uninstall-AgentTask {
-    try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop; return $true } catch { return $false }
+    $ok = $false
+    foreach ($n in @($TaskName, "$TaskName watchdog")) {
+        try { Unregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction Stop; $ok = $true } catch { }
+    }
+    return $ok
 }
 
 function Start-AgentBackground {
+    <# Запустить агент отдельным процессом, не связанным с текущим.
+
+       Через cmd /c start: процесс переживает выход родителя (иначе самоперезапуск
+       после update убивал агента вместе со старым процессом). #>
     $ps = Join-Path $PSHOME 'powershell.exe'
     if (-not (Test-Path $ps)) { $ps = 'powershell.exe' }
     $scriptPath = if ($PSCommandPath) { $PSCommandPath } else { Join-Path $AgentHome 'bfme-agent.ps1' }
-    Start-Process -FilePath $ps -WindowStyle Hidden -ArgumentList @(
-        '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
-        '-File', "`"$scriptPath`"", 'run'
-    ) | Out-Null
+    $line = 'start "" "' + $ps + '" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $scriptPath + '" run'
+    Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', $line) -WindowStyle Hidden | Out-Null
+}
+
+function Get-AgentProcesses {
+    <# Все живые копии агента, кроме текущего процесса. #>
+    return @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and $_.CommandLine -match 'bfme-agent\.ps1' -and $_.ProcessId -ne $PID })
+}
+
+function Mode-Ensure {
+    <# Сторожевая проверка для планировщика: если агент не работает - поднять.
+       Ничего не печатает и не ждёт ввода, чтобы задача могла идти по расписанию. #>
+    $cfg = Load-Config
+    if (-not $cfg) { return 1 }
+    $alive = @(Get-AgentProcesses)
+    if ($alive.Count -gt 0) { return 0 }
+    Log 'сторож: агент не работает, поднимаю' 'warn'
+    Start-AgentBackground
+    return 0
 }
 
 function Sync-RepoFiles {
@@ -1305,9 +1342,9 @@ function Sync-RepoFiles {
 function Stop-AgentProcesses {
     <# Погасить все копии агента, кроме текущего процесса. #>
     $killed = 0
-    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -and $_.CommandLine -match 'bfme-agent\.ps1' -and $_.ProcessId -ne $PID } |
-        ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force; $killed++ } catch { } }
+    foreach ($proc in @(Get-AgentProcesses)) {
+        try { Stop-Process -Id $proc.ProcessId -Force; $killed++ } catch { }
+    }
     return $killed
 }
 
@@ -1358,6 +1395,7 @@ switch ($Mode) {
     'status' { exit (Mode-Status) }
     'selftest' { exit (Mode-SelfTest) }
     'update' { exit (Mode-Update) }
+    'ensure' { exit (Mode-Ensure) }
 }
 } catch {
     Log ("НЕОЖИДАННАЯ ОШИБКА: {0}" -f $_.Exception.Message) 'error'
