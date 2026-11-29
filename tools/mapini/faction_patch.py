@@ -14,9 +14,9 @@
 
 Пример:
     python tools/mapini/faction_patch.py --faction FactionIsengard \\
-        --start-money 4000 --drop-hero IsengardSaruman --dry-run
+        --start-money 4000 --drop-hero IsengardSaruman          # превью
     python tools/mapini/faction_patch.py --faction FactionIsengard \\
-        --start-money 4000 --drop-hero IsengardSaruman --write
+        --start-money 4000 --drop-hero IsengardSaruman --write   # запись
 """
 
 from __future__ import annotations
@@ -123,14 +123,20 @@ def find_template(faction: str, game_dir: str | None, source_big: str | None,
 
 
 def build_manifest(faction: str, start_money: str | None,
-                   drop_heroes: list[str]) -> dict:
+                   drop_heroes: list[str],
+                   drop_ring: list[str] | None = None) -> dict:
+    """Манифест под mapkit. Кольцевые герои по умолчанию убираются те же."""
     obj: dict = {'name': faction, 'block': 'PlayerTemplate', 'set': {}}
     if start_money:
         obj['set']['StartMoney'] = str(start_money)
     drops = [h for h in drop_heroes if h]
-    if drops:
-        obj['remove_tokens'] = {'BuildableHeroesMP': drops,
-                                'BuildableRingHeroesMP': drops}
+    ring = [h for h in (drop_ring or []) if h] or drops
+    if drops or ring:
+        obj['remove_tokens'] = {}
+        if drops:
+            obj['remove_tokens']['BuildableHeroesMP'] = drops
+        if ring:
+            obj['remove_tokens']['BuildableRingHeroesMP'] = ring
     return {'objects': [obj]}
 
 
@@ -219,6 +225,8 @@ def main(argv=None) -> int:
     ap.add_argument('--start-money')
     ap.add_argument('--drop-hero', action='append', default=[],
                     help='герой, которого убрать из BuildableHeroesMP (можно несколько)')
+    ap.add_argument('--drop-ring-hero', action='append', default=[],
+                    help='герой, которого убрать из BuildableRingHeroesMP')
     ap.add_argument('--map-dir', default=DEFAULT_MAP)
     ap.add_argument('--map-file', default='map.ini')
     ap.add_argument('--game-dir', default=DEFAULT_GAME)
@@ -239,7 +247,8 @@ def main(argv=None) -> int:
     print('--- было в моде ---')
     print(base_block.rstrip())
 
-    manifest = build_manifest(args.faction, args.start_money, args.drop_hero)
+    manifest = build_manifest(args.faction, args.start_money, args.drop_hero,
+                              args.drop_ring_hero)
     patched_text, changes = apply_manifest(base_block, manifest)
     patched_block = find_block_text(patched_text, args.faction, 'PlayerTemplate') or patched_text
     print('--- станет ---')

@@ -83,6 +83,19 @@ def test_backup_created(tmpdir):
     assert open(os.path.join(tmpdir, baks[0]), newline='').read() == MAP_BASE
 
 
+def test_ring_list_touched_only_when_present(tmpdir):
+    shutil.copy(FIXTURE, os.path.join(tmpdir, 'mod.big'))
+    map_path = os.path.join(tmpdir, 'map.ini')
+    with open(map_path, 'w', newline='') as fh:
+        fh.write(MAP_BASE)
+    _quiet(['--faction', 'FactionIsengard', '--drop-hero', 'IsengardSaruman',
+            '--source-big', os.path.join(tmpdir, 'mod.big'), '--map-dir', tmpdir, '--write'])
+    text = open(map_path, newline='').read()
+    # в фикстуре BuildableRingHeroesMP нет — ключ не должен появиться пустым
+    assert 'BuildableRingHeroesMP' not in text
+    assert 'IsengardSaruman' not in text
+
+
 if __name__ == '__main__':
     failed = 0
     with tempfile.TemporaryDirectory() as td:
