@@ -48,7 +48,7 @@ $GameDir     = 'C:\RotWK'
 $GameExe     = 'C:\RotWK\lotrbfme2ep1.exe'
 $ResultBranch = 'agent-results'
 $TaskName    = 'BFME map bridge agent'
-$AgentVersion = '2026-11-30.4'
+$AgentVersion = '2026-11-30.5'
 $HereDir     = $PSScriptRoot
 if (-not $HereDir -and $MyInvocation -and $MyInvocation.MyCommand.Path) {
     $HereDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -485,8 +485,8 @@ function Invoke-GitHub {
     $uri = $uri.TrimEnd('/')
     $p = @{ Method = $Method; Uri = $uri; Headers = $headers }
     if ($null -ne $Body) {
-        $p.Body = ($Body | ConvertTo-Json -Depth 10 -Compress)
-        $p.ContentType = 'application/json; charset=utf-8'
+        $p.Body = (Get-Utf8Json $Body)
+        $p.ContentType = $JsonContentType
     }
     try { Invoke-RestMethod @p } catch {
         $code = $null
@@ -586,14 +586,25 @@ function Install-AgentToken {
     return $tok
 }
 
+function Get-Utf8Json {
+    <# PowerShell 5.1 кодирует строковое тело как ISO-8859-1, если в Content-Type
+       не указан charset: кириллица превращается в '?' ещё до отправки. Поэтому тело
+       всегда отдаём байтами UTF-8, а в заголовке пишем charset=utf-8. #>
+    param($Object)
+    $json = if ($Object -is [string]) { $Object } else { $Object | ConvertTo-Json -Depth 12 -Compress }
+    return [Text.Encoding]::UTF8.GetBytes($json)
+}
+
+$JsonContentType = 'application/json; charset=utf-8'
+
 function Invoke-SbRpc {
     <# POST /rest/v1/rpc/<fn> с публичным ключом. Права даёт agent_token внутри функции. #>
     param($Sb, [string]$Fn, [hashtable]$Body, [hashtable]$ExtraHeaders = @{})
     $headers = @{ apikey = $Sb.key; Authorization = "Bearer $($Sb.key)" }
     foreach ($k in $ExtraHeaders.Keys) { $headers[$k] = $ExtraHeaders[$k] }
-    $json = ($Body | ConvertTo-Json -Depth 12 -Compress)
+    $bytes = Get-Utf8Json $Body
     return Invoke-RestMethod -Method POST -Uri (($Sb.url.TrimEnd('/')) + '/rest/v1/rpc/' + $Fn) `
-        -Headers $headers -ContentType 'application/json' -Body $json
+        -Headers $headers -ContentType $JsonContentType -Body $bytes
 }
 
 function Test-SbAgentChannel {
@@ -641,8 +652,8 @@ function Invoke-Supabase {
     param($Sb, [string]$Method = 'GET', [string]$Path, $Body)
     $headers = @{ apikey = $Sb.key; Authorization = "Bearer $($Sb.key)" }
     $uri = ($Sb.url.TrimEnd('/')) + '/rest/v1/' + $Path.TrimStart('/')
-    $p = @{ Method = $Method; Uri = $uri; Headers = $headers; ContentType = 'application/json' }
-    if ($null -ne $Body) { $p.Body = ($Body | ConvertTo-Json -Depth 10 -Compress) }
+    $p = @{ Method = $Method; Uri = $uri; Headers = $headers; ContentType = $JsonContentType }
+    if ($null -ne $Body) { $p.Body = (Get-Utf8Json $Body) }
     Invoke-RestMethod @p
 }
 
@@ -664,10 +675,10 @@ function Send-Heartbeat {
         agent_mode = "run:$HereDir"
         last_seen = (Get-Date).ToUniversalTime().ToString('o')
     }
-    $json = ($row | ConvertTo-Json -Compress)
+    $bytes = Get-Utf8Json $row
     $headers = @{ apikey = $Sb.key; Authorization = "Bearer $($Sb.key)"; Prefer = 'resolution=merge-duplicates' }
     Invoke-RestMethod -Method POST -Uri (($Sb.url.TrimEnd('/')) + '/rest/v1/agent_hosts') `
-        -Headers $headers -ContentType 'application/json' -Body $json | Out-Null
+        -Headers $headers -ContentType $JsonContentType -Body $bytes | Out-Null
 }
 
 function Get-CurrentTaskSupabase {
@@ -696,15 +707,15 @@ function Send-TaskResultSupabase {
         task_id = $Task.id; hostname = $env:COMPUTERNAME
         status = $Result.status; steps = $Result.steps
     }
-    $json = ($row | ConvertTo-Json -Depth 12 -Compress)
+    $bytes = Get-Utf8Json $row
     $headers = @{ apikey = $Sb.key; Authorization = "Bearer $($Sb.key)"; Prefer = 'return=representation' }
     Invoke-RestMethod -Method POST -Uri (($Sb.url.TrimEnd('/')) + '/rest/v1/task_results') `
-        -Headers $headers -ContentType 'application/json' -Body $json | Out-Null
+        -Headers $headers -ContentType $JsonContentType -Body $bytes | Out-Null
     # статус задачи = ok|error|rejected (в схеме tasks эти значения разрешены),
     # сам отчёт кладём в tasks.result, чтобы его было видно без второй таблицы
-    $patch = @{ status = $Result.status; result = $Result } | ConvertTo-Json -Depth 12 -Compress
+    $patch = Get-Utf8Json @{ status = $Result.status; result = $Result }
     Invoke-RestMethod -Method PATCH -Uri (($Sb.url.TrimEnd('/')) + "/rest/v1/tasks?id=eq.$($Task.id)") `
-        -Headers $headers -ContentType 'application/json' -Body $patch | Out-Null
+        -Headers $headers -ContentType $JsonContentType -Body $patch | Out-Null
 }
 
 # ---------------------------------------------------------------- execution ---
@@ -934,9 +945,9 @@ function Receive-SupabaseTask {
     $task = $rows[0]
     # условный захват: PATCH пройдёт, только если статус всё ещё queued
     $h2 = @{ apikey = $Sb.key; Authorization = "Bearer $($Sb.key)"; Prefer = 'return=representation' }
-    $patch = @{ status = 'claimed'; claimed_by = $env:COMPUTERNAME; claimed_at = (Get-Date).ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress
+    $patch = Get-Utf8Json @{ status = 'claimed'; claimed_by = $env:COMPUTERNAME; claimed_at = (Get-Date).ToUniversalTime().ToString('o') }
     try {
-        $got = @(Invoke-RestMethod -Uri ($base + '?id=eq.' + $task.id + '&status=eq.queued') -Headers $h2 -Method PATCH -ContentType 'application/json' -Body $patch)
+        $got = @(Invoke-RestMethod -Uri ($base + '?id=eq.' + $task.id + '&status=eq.queued') -Headers $h2 -Method PATCH -ContentType $JsonContentType -Body $patch)
     } catch {
         Log "захват задачи: $($_.Exception.Message)" 'warn'
         return $null
