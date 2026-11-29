@@ -586,6 +586,21 @@ function Send-TaskResultSupabase {
 }
 
 # ---------------------------------------------------------------- execution ---
+function Get-RepoPath {
+    <# Рабочая копия для python-шагов: сначала repo_dir из config, потом профиль,
+       потом C:\Projects (там репозиторий у пользователя), иначе папка этого скрипта. #>
+    $candidates = @()
+    $candidates += (Get-RepoDirOf)
+    $candidates += (Join-Path $env:USERPROFILE 'bfme-mod')
+    $candidates += 'C:\Projects\bfme-mod'
+    if ($HereDir) { $candidates += (Split-Path -Parent $HereDir) }
+    foreach ($p in $candidates) {
+        if (-not $p) { continue }
+        if (Test-Path (Join-Path $p 'tools\mapini\faction_patch.py')) { return $p }
+    }
+    return (Get-RepoDirOf)
+}
+
 function Invoke-Step {
     param($Step)
     $kind = $Step.action
@@ -632,9 +647,19 @@ function Invoke-PythonStep {
     param($Step)
     $py = if (Get-Command python -ErrorAction SilentlyContinue) { 'python' } elseif (Get-Command py -ErrorAction SilentlyContinue) { 'py' } else { $null }
     if (-not $py) { return @{ status = 'error'; output = 'python не найден' } }
+    if (-not (Test-Path $AgentHome)) { New-Item -ItemType Directory -Path $AgentHome -Force | Out-Null }
     $tmp = Join-Path $AgentHome '.tmp.py'
-    [IO.File]::WriteAllText($tmp, $Step.code, [Text.Encoding]::UTF8)
-    return @{ status = 'ok'; output = (& $py $tmp 2>&1 | Out-String) }
+    $repoPath = (Get-RepoPath) -replace "'", "''"
+    $prelude = "import os, sys`n" +
+        "REPO = r'$repoPath'`n" +
+        "MAP_DIR = r'$(Get-MapDir)'`n" +
+        "GAME_DIR = r'$GameDir'`n" +
+        "sys.path[:0] = [os.path.join(REPO, 'tools', 'mapini'), os.path.join(REPO, 'tools', 'big')]`n"
+    [IO.File]::WriteAllText($tmp, $prelude + $Step.code, [Text.Encoding]::UTF8)
+    $out = (& $py $tmp 2>&1 | Out-String)
+    $code = $LASTEXITCODE
+    $status = if ($code -eq 0) { 'ok' } else { 'error' }
+    return @{ status = $status; output = $out; exit_code = $code }
 }
 
 function Invoke-DownloadStep {
