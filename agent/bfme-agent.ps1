@@ -48,7 +48,7 @@ $GameDir     = 'C:\RotWK'
 $GameExe     = 'C:\RotWK\lotrbfme2ep1.exe'
 $ResultBranch = 'agent-results'
 $TaskName    = 'BFME map bridge agent'
-$AgentVersion = '2026-11-30.1'
+$AgentVersion = '2026-11-30.2'
 $HereDir     = $PSScriptRoot
 if (-not $HereDir -and $MyInvocation -and $MyInvocation.MyCommand.Path) {
     $HereDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -734,10 +734,14 @@ function Invoke-Step {
         'build'     { Invoke-GameBuild $Step }
         'file'      { Set-FileFromRepo $Step }
         'pull'      { Send-FileToRepo $Step }
-        'ps'        { @{ status = 'ok'; output = (& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $Step.code 2>&1 | Out-String) } }
+        'ps'        { Invoke-PsStep $Step }
         'python'    { Invoke-PythonStep $Step }
         'download'  { Invoke-DownloadStep $Step }
-        'update'    { Invoke-SelfUpdate $Step }
+        'update'    {
+            $u = Invoke-SelfUpdate $Step
+            if ($u.status -eq 'ok' -and $u.updated) { $script:RestartAfterTask = $true }
+            $u
+        }
         default     { @{ status = 'error'; output = "неизвестное действие '$kind'" } }
     }
 }
@@ -751,10 +755,13 @@ function Invoke-SelfUpdate {
     $ErrorActionPreference = 'Continue'
     try {
         if (Test-Path (Join-Path $dir '.git')) {
-            $out = & git -C $dir pull --ff-only 2>&1 | Out-String
+            # через cmd, а не напрямую: git пишет прогресс в stderr, а PowerShell 5.1
+            # при ErrorActionPreference=Stop превращает это в исключение
+            $line = & cmd.exe /c "git -C `"$dir`" pull --ff-only 2>&1"
             $code = $LASTEXITCODE
+            $out = ($line | Out-String)
             $ErrorActionPreference = $old
-            if ($code -eq 0) { return @{ status = 'ok'; output = "обновлено из git:`n$out" } }
+            if ($code -eq 0) { return @{ status = 'ok'; output = "обновлено из git:`n$out"; updated = ($out -notmatch 'Already up.to.date') } }
         }
         $ErrorActionPreference = $old
         Sync-RepoFiles -Target $dir -Repo $Repo -Ref $Ref
@@ -763,6 +770,41 @@ function Invoke-SelfUpdate {
         $ErrorActionPreference = $old
         return @{ status = 'error'; output = "обновление не удалось: $($_.Exception.Message)" }
     }
+}
+
+function Invoke-PsStep {
+    <# Выполнить PowerShell-код и вернуть вывод в UTF-8.
+
+       Раньше код уходил в `-Command` и результат читался в кодировке консоли:
+       кириллица в выводе превращалась в '?????'. Теперь код пишется в файл
+       (UTF-8 с BOM), а stdout/stderr дочернего процесса читаются как UTF-8. #>
+    param($Step)
+    if (-not (Test-Path $AgentHome)) { New-Item -ItemType Directory -Path $AgentHome -Force | Out-Null }
+    $tmp = Join-Path $AgentHome '.tmp_step.ps1'
+    $head = "[Console]::OutputEncoding = [Text.Encoding]::UTF8`n" +
+            "$OutputEncoding = [Text.Encoding]::UTF8`n" +
+            "`$RepoRoot = r'$((Get-RepoDirOf) -replace "'", "''")'`n" +
+            "`$MapDirPath = r'$((Get-MapDir) -replace "'", "''")'`n" +
+            "`$GameDir = r'$GameDir'`n"
+    [IO.File]::WriteAllText($tmp, $head + [string]$Step.code, (New-Object Text.UTF8Encoding($true)))
+
+    $ps = Join-Path $PSHOME 'powershell.exe'
+    if (-not (Test-Path $ps)) { $ps = 'powershell.exe' }
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $ps
+    $psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$tmp`""
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
+    $p = [Diagnostics.Process]::Start($psi)
+    $out = $p.StandardOutput.ReadToEnd()
+    $err = $p.StandardError.ReadToEnd()
+    $p.WaitForExit(600000) | Out-Null
+    $text = $out
+    if ($err) { $text = $text + "`n[stderr]`n" + $err }
+    return @{ status = $(if ($p.ExitCode -eq 0) { 'ok' } else { 'error' }); output = $text.Trim(); exit_code = $p.ExitCode }
 }
 
 function Invoke-PythonStep {
@@ -1140,7 +1182,7 @@ function Mode-Run {
     # свежий код при старте: агент живёт в фоне неделями, а правки идут в main
     try {
         $u = Invoke-SelfUpdate @{}
-        Log ("обновление: " + ($u.output -replace "`r`n", ' / ')) 'info'
+        Log ("обновление при старте: " + (($u.output -replace "`r`n", ' / ')).Trim()) 'info'
         if ($u.output -match 'обновлено из git') {
             $MapDir = Get-MapDir
             $RepoDir = Get-RepoDirOf
@@ -1159,6 +1201,13 @@ function Mode-Run {
         if (-not $sb) { try { Send-LocalHeartbeat } catch { } }
         try { Invoke-GitHubPoll } catch { Log "github: $($_.Exception.Message)" 'warn' }
         if ($Once) { break }
+        if ($script:RestartAfterTask) {
+            Log 'код обновился — перезапускаю агент, чтобы работала новая версия' 'ok'
+            $script:RestartAfterTask = $false
+            if ($mine) { try { $mutex.ReleaseMutex() } catch { } }
+            try { Start-AgentBackground } catch { Log ("перезапуск не удался: " + $_.Exception.Message) 'error' }
+            return 0
+        }
         Start-Sleep -Seconds $interval
     } while ($true)
     if ($mine) { try { $mutex.ReleaseMutex() } catch { } }
