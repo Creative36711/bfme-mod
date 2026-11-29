@@ -22,7 +22,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('setup', 'run', 'stop')]
+    [ValidateSet('setup', 'run', 'stop', 'status', 'selftest')]
     [string]$Mode = 'setup',
 
     [string]$Repo = 'Creative36711/bfme-mod',
@@ -97,7 +97,19 @@ function Save-Config($cfg) {
 }
 
 function Get-MapDir { if ($MapDir) { return $MapDir }; $c = Load-Config; if ($c -and $c.map_dir) { return $c.map_dir }; return $DefaultMap }
-function Get-RepoDirOf { $c = Load-Config; if ($RepoDir) { return $RepoDir }; if ($c -and $c.repo_dir) { return $c.repo_dir }; return $DefaultRepo }
+function Get-RepoDirOf {
+    $dir = $RepoDir
+    if ($dir) { return $dir }
+    $c = Load-Config
+    if ($c -and $c.repo_dir) { return $c.repo_dir }
+    # скрипт лежит в <repo>\agent, значит репозиторий рядом с ним
+    $here = $PSScriptRoot
+    if ($here) {
+        $parent = Split-Path -Parent $here
+        if (Test-Path (Join-Path $parent 'agent\bfme-agent.ps1')) { return $parent }
+    }
+    return $DefaultRepo
+}
 
 # --------------------------------------------------------------- map utils ---
 function Read-IniText {
@@ -396,20 +408,42 @@ function Invoke-GameBuild {
                 Sort-Object LastWriteTime -Descending | Select-Object -First 2
         }
     }
+    $logText = ''
     if ($fresh.Count -gt 0) {
         $report += "`n--- свежие логи ---"
         foreach ($f in $fresh) {
             $report += "`n[{0}] {1}" -f $f.FullName, $f.LastWriteTime.ToString('HH:mm:ss')
             try {
-                $tail = Get-Content $f.FullName -Tail 12 -ErrorAction Stop
-                $report += "`n" + ($tail -join "`n")
+                $tail = Get-Content $f.FullName -Tail 40 -ErrorAction Stop
+                $logText += ($tail -join "`n") + "`n"
+                $report += "`n" + (($tail | Select-Object -Last 12) -join "`n")
             } catch { $report += "`n(не смог прочитать)" }
         }
     } else {
         $report += "`nлогов в $($logDirs -join ', ') нет (игра могла писать в другое место)"
     }
 
-    return @{ status = 'ok'; output = $report; running = (Test-GameRunning $exe); started = $startedByUs }
+    # что игра сказала про карту и про INI: это и есть доказательство «не вылетела»
+    $mapHint = if ($Step.map_hint) { [string]$Step.map_hint } else { 'helms deep' }
+    $mapSeen = $logText -match [regex]::Escape($mapHint)
+    $iniProblems = @()
+    foreach ($line in ($logText -split "`n")) {
+        if ($line -match '(?i)\b(error|unknown|unable)\b.*\bini\b|\bini\b.*\b(error|unknown|unable)\b') {
+            $iniProblems += $line.Trim()
+        }
+    }
+    $verdict = 'игра работает, следов разбора INI в логах нет'
+    if ($mapSeen -and $iniProblems.Count -eq 0) { $verdict = 'карта загружена, ошибок разбора INI нет' }
+    elseif ($iniProblems.Count -gt 0) { $verdict = 'в логах есть жалобы на INI - смотри строки ниже' }
+    $report += "`n--- вердикт ---`n$verdict"
+    if ($mapSeen) { $report += "`nв логах упоминается '$mapHint'" }
+    foreach ($line in ($iniProblems | Select-Object -First 8)) { $report += "`n  ! $line" }
+
+    return @{
+        status = 'ok'; output = $report
+        running = (Test-GameRunning $exe); started = $startedByUs
+        map_seen = [bool]$mapSeen; ini_problems = $iniProblems.Count
+    }
 }
 
 # ---------------------------------------------------------------- transports --
@@ -528,7 +562,8 @@ function Send-TaskResultSupabase {
 # ---------------------------------------------------------------- execution ---
 function Invoke-Step {
     param($Step)
-    switch ($Step.action) {
+    $kind = $Step.action
+    switch ($kind) {
         'map_set'   { Set-MapValue $Step }
         'map_token' { Set-MapTokens $Step }
         'map_read'  { Get-MapContent $Step }
@@ -539,7 +574,31 @@ function Invoke-Step {
         'ps'        { @{ status = 'ok'; output = (& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $Step.code 2>&1 | Out-String) } }
         'python'    { Invoke-PythonStep $Step }
         'download'  { Invoke-DownloadStep $Step }
-        default     { @{ status = 'error'; output = "неизвестное действие '$($Step.action)'" } }
+        'update'    { Invoke-SelfUpdate $Step }
+        default     { @{ status = 'error'; output = "неизвестное действие '$kind'" } }
+    }
+}
+
+function Invoke-SelfUpdate {
+    <# Обновить рабочую копию из main, не трогая конфиг и папку карты.
+       Задача с 'update' позволяет править агент без ручного запуска setup.bat. #>
+    param($Step)
+    $dir = Get-RepoDirOf
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        if (Test-Path (Join-Path $dir '.git')) {
+            $out = & git -C $dir pull --ff-only 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            $ErrorActionPreference = $old
+            if ($code -eq 0) { return @{ status = 'ok'; output = "обновлено из git:`n$out" } }
+        }
+        $ErrorActionPreference = $old
+        Sync-RepoFiles -Target $dir -Repo $Repo -Ref $Ref
+        return @{ status = 'ok'; output = "рабочая копия перезаписана из $Repo@$Ref" }
+    } catch {
+        $ErrorActionPreference = $old
+        return @{ status = 'error'; output = "обновление не удалось: $($_.Exception.Message)" }
     }
 }
 
@@ -613,6 +672,33 @@ function Invoke-Task {
 }
 
 # ------------------------------------------------------------------- loops ---
+function Send-LocalHeartbeat {
+    <# Мини-статус: жив ли агент, какая карта, когда последний раз просыпался. #>
+    $info = [ordered]@{
+        host = $env:COMPUTERNAME
+        last_seen = (Get-Date).ToUniversalTime().ToString('o')
+        map_dir = (Get-MapDir)
+        channel = $(if (Get-SupabaseCfg) { 'supabase' } else { 'github' })
+    }
+    ($info | ConvertTo-Json) | Set-Content -Path (Join-Path $AgentHome 'last_seen.json') -Encoding UTF8
+}
+
+function Get-AgentStatus {
+    $cfg = Load-Config
+    $task = $null
+    try { $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop } catch { }
+    $proc = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and $_.CommandLine -match 'bfme-agent\.ps1' -and $_.ProcessId -ne $PID })
+    return [ordered]@{
+        configured = [bool]$cfg
+        map_dir = (Get-MapDir)
+        repo_dir = (Get-RepoDirOf)
+        autostart = $(if ($task) { [string]$task.State } else { 'нет' })
+        processes = $proc.Count
+        seen = $(if (Test-Path (Join-Path $AgentHome 'last_seen.json')) { (Get-Content (Join-Path $AgentHome 'last_seen.json') -Raw).Trim() } else { '' })
+    }
+}
+
 function Invoke-GitHubPoll {
     $files = @()
     try { $files = Invoke-GitHub -Path 'contents/agent/cmd' } catch { Log "список задач: $($_.Exception.Message)" 'warn'; return @() }
@@ -770,10 +856,12 @@ function Mode-SelfTest {
 function Mode-Run {
     $script:Quiet = $true
     $cfg = Load-Config
-    if (-not $cfg) { Log 'нет config.json — запусти setup.bat' 'error'; return 1 }
+    if (-not $cfg) { Log 'нет config.json - запусти setup.bat' 'error'; return 1 }
     if (-not $Token) { $Token = $cfg.github_token }
-    if (-not $MapDir) { $MapDir = $cfg.map_dir }
-    if (-not $RepoDir) { $RepoDir = $cfg.repo_dir }
+    $MapDir = Get-MapDir
+    $RepoDir = Get-RepoDirOf
+    Log ("карта: {0}" -f $MapDir)
+    Log ("код:   {0}" -f $RepoDir)
     $sb = Get-SupabaseCfg
     $interval = if ($sb) { 5 } elseif ($cfg.poll_seconds) { [Math]::Max(30, [int]$cfg.poll_seconds) } else { 30 }
 
@@ -786,6 +874,7 @@ function Mode-Run {
             }
             try { Invoke-SupabasePoll $sb } catch { Log "supabase: $($_.Exception.Message)" 'warn' }
         }
+        if (-not $sb) { try { Send-LocalHeartbeat } catch { } }
         try { Invoke-GitHubPoll } catch { Log "github: $($_.Exception.Message)" 'warn' }
         if ($Once) { break }
         Start-Sleep -Seconds $interval
@@ -858,9 +947,24 @@ function Mode-Stop {
     return 0
 }
 
+function Mode-Status {
+    $st = Get-AgentStatus
+    Head 'состояние агента'
+    Say ("  настроен:      {0}" -f $(if ($st.configured) { 'да' } else { 'НЕТ - запусти setup.bat' }))
+    Say ("  папка карты:   {0}" -f $st.map_dir)
+    Say ("  код:           {0}" -f $st.repo_dir)
+    Say ("  автозапуск:    {0}" -f $st.autostart)
+    Say ("  процессов:     {0}" -f $st.processes)
+    if ($st.seen) { Say ("  последний раз: {0}" -f $st.seen) }
+    Say ''
+    return 0
+}
+
 # --------------------------------------------------------------------- main --
 switch ($Mode) {
     'setup' { exit (Mode-Setup) }
     'run'   { exit (Mode-Run) }
     'stop'  { exit (Mode-Stop) }
+    'status' { exit (Mode-Status) }
+    'selftest' { exit (Mode-SelfTest) }
 }

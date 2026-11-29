@@ -14,6 +14,8 @@ Manifest shape
       "occurrence": 0,                  // which duplicate block to hit (default 0)
       "set": {"MaxHealth": "500"},      // block-level Key = Value
       "remove": ["SomeKey"],            // delete block-level keys
+      "remove_tokens": {                // drop words from a multi-word value
+        "BuildableHeroesMP": ["IsengardSaruman"]},
       "modules": [                      // nested module blocks
         {"type": "Behavior", "name": "Body", "tag": "ModuleTag_Body",
          "entries": {"MaxHealth": "500"}}
@@ -232,6 +234,30 @@ def apply_manifest(text: str, manifest: dict) -> tuple[str, list[Change]]:
                 removed += 1
             kind = 'remove' if removed else 'skip'
             changes.append(Change(kind, f'{bt} {name} > {key}', f'{removed} строк'))
+
+        for key, tokens in (obj.get('remove_tokens') or {}).items():
+            span = _object_span(lines, bt, name, occ)
+            target = None
+            for i in _body_indexes(lines, span):
+                low = lines[i].lstrip().lower()
+                if low.startswith(key.lower() + ' ') or low.startswith(key.lower() + '='):
+                    target = i          # last occurrence wins, like the engine
+            if target is None:
+                changes.append(Change('skip', f'{bt} {name} > {key}', 'нет ключа'))
+                continue
+            line = lines[target]
+            indent = _indent_of(line) or '    '
+            value = line.split('=', 1)[1] if '=' in line else ''
+            words = value.split()
+            kept = [w for w in words if w not in set(tokens)]
+            dropped = [w for w in words if w in set(tokens)]
+            if not dropped:
+                changes.append(Change('noop', f'{bt} {name} > {key}',
+                                      f'нет слов: {", ".join(tokens)}'))
+                continue
+            lines[target] = f'{indent}{key} = {" ".join(kept)}'
+            changes.append(Change('set', f'{bt} {name} > {key}',
+                                  f'убрано [{" ".join(dropped)}]'))
 
         for mod in obj.get('modules', []) or []:
             tag = mod.get('tag') or mod.get('name')

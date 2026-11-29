@@ -2,7 +2,7 @@
 """Проверка синтаксиса PowerShell без Windows (tree-sitter).
 
     pip install tree_sitter tree_sitter_powershell
-    python tools/agent/pscheck.py agent/build-agent.ps1
+    python tools/agent/pscheck.py agent/bfme-agent.ps1
 
 Дополнительно требует UTF-8 BOM в .ps1 — иначе PowerShell 5.1 читает файл как
 ANSI и кириллица в строках ломает парсер (ровно та ошибка, что мы поймали).
@@ -47,10 +47,13 @@ PARAMS = {'Repo': 'owner/name', 'Token': '', 'MapDir': '', 'RepoDir': '',
 # присваивание самому параметру легально и часто нужно (это не затенение,
 # а «уточнение значения»); ошибкой было только переиспользование имени
 # под совершенно другую сущность — путь вместо owner/name.
+# Имена параметров, которые скрипт намеренно переустанавливает сам.
+# Ключ -> (регэксп значения, пояснение). Пустой allow = разрешено любое значение.
 SHADOW_ALLOW = {
-    'Repo': r'Creative36711/',      # разрешено присваивать только имя репозитория
-    'Token': r'.',                  # токен можно уточнять
-    'MapDir': r'.',                 # папку карты можно уточнять
+    'Repo': (r'Creative36711/', 'только имя репозитория'),
+    'Token': (r'.', 'токен можно уточнять'),
+    'MapDir': (r'.', 'папку карты можно уточнять'),
+    'RepoDir': (r'^Get-RepoDirOf$', 'значение приходит из резолвера, а не из литерала'),
 }
 
 
@@ -64,11 +67,11 @@ def check_shadowing(path: str) -> list[str]:
     problems = []
     for name, what in PARAMS.items():
         # объявление локальной переменной с тем же именем в любом регистре
-        hits = re.findall(r'^\s*\$(%s)\s*=\s*(.+)$' % name, text, re.I | re.M)
+        hits = re.findall(r'^\s*\$(%s)\s*=\s*(.+?)\s*$' % name, text, re.I | re.M)
         allow = SHADOW_ALLOW.get(name)
         for got, value in hits:
             value = value.strip()
-            if allow and re.search(allow, value):
+            if allow and re.search(allow[0], value):
                 continue
             problems.append(f'локальная ${got} затеняет параметр ${name} ({value[:40]})')
     return problems

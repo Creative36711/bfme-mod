@@ -82,6 +82,41 @@ HELMS_DEEP_DESC: Крепость в ущелье
 невозможно откатить, они не видны в истории и легко теряются. Манифест же
 идемпотентен — повторный `sync` ничего не ломает и показывает, что изменится.
 
+## Стартовые деньги и герои фракции (проверено)
+
+Эти поля живут не в объектах, а в `PlayerTemplate` (ванильный файл —
+`data/ini/playertemplate.ini`, в моде лежит внутри `.big`).
+
+```
+PlayerTemplate FactionIsengard
+    StartMoney          = 4000
+    BuildableHeroesMP   = CreateAHero IsengardWormTongue IsengardLurtz IsengardSharku
+End
+```
+
+| поле | смысл |
+|---|---|
+| `StartMoney = 0` | взять значение из меню скирмиша (по умолчанию 1000) |
+| `StartMoney = N` | фракция стартует ровно с `N`, меню игнорируется |
+| `BuildableHeroesMP` | список героев, доступных к найму; `None` = героев нет |
+| `BuildableRingHeroesMP` | те же герои, но при выборе кольца |
+
+Убрать героя = убрать его имя из списка. Тогда он недоступен и для найма,
+и для возрождения; отдельного «запрета» не нужно. В `map.ini` блок
+`PlayerTemplate` переопределяет ванильный целиком, поэтому в нём надо
+повторить все поля, которые не должны измениться.
+
+То же самое можно положить не в карту, а в `.big` мода — тогда правка
+действует на всех картах. Для этого есть `tools/mapini/apply_to_big.py`:
+
+```
+python tools/mapini/apply_to_big.py --manifest maps/helms-deep/isengard.manifest.json \
+    --source-big "C:\RotWK\_patch_ennorath.big" --dry-run
+```
+
+Он находит нужный INI внутри архива, применяет манифест и собирает
+`data\ini\bfme_map_patch.ini` в отдельный `.big`, который кладётся рядом с игрой.
+
 ## Полезные ссылки
 
 - Open BFME (реверс движка Sage): <https://github.com/Open-BFME>

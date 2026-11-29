@@ -79,7 +79,7 @@
 ## Импорт с диска
 
 ```powershell
-sync.bat -Import        # снять манифест с текущей карты в maps\helms-deep\
+python tools/mapini/cli.py import --map-dir "<папка карты>" --out maps/helms-deep/map.manifest.json
 ```
 
-Дальше можно править манифест в репозитории, а `sync.bat` применять к карте.
+Дальше можно править манифест в репозитории, а `mapkit sync` применять к карте.

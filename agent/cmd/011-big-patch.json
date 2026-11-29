@@ -1,0 +1,17 @@
+{
+  "id": "011-big-patch",
+  "note": "Разведка: где в моде лежит playertemplate.ini и как выглядел бы патч-архив. Только чтение и --dry-run, ничего не пишем на диск. Нужно, чтобы понять, стоит ли вообще лезть в .big мода (карта работает и через map.ini).",
+  "steps": [
+    {
+      "action": "update"
+    },
+    {
+      "action": "python",
+      "code": "import importlib.util, os, sys\nrepo = os.path.join(os.environ['USERPROFILE'], 'bfme-mod')\nspec = importlib.util.spec_from_file_location('bfme_big_tool', os.path.join(repo, 'tools', 'big', 'big.py'))\nbig = importlib.util.module_from_spec(spec)\nsys.modules['bfme_big_tool'] = big\nspec.loader.exec_module(big)\nhits = 0\nfor root, dirs, files in os.walk(r'C:\\RotWK'):\n    for fn in files:\n        if not fn.lower().endswith('.big'):\n            continue\n        path = os.path.join(root, fn)\n        try:\n            arch = big.BigArchive(path)\n        except Exception:\n            continue\n        for entry in arch.entries:\n            if 'playertemplate' not in entry.name.lower():\n                continue\n            text = arch.read_entry(entry).decode('cp1251', errors='replace')\n            has = 'PlayerTemplate FactionIsengard' in text\n            print(('HIT  ' if has else '     '), fn, '::', entry.name, len(text), 'bytes')\n            if has:\n                for line in text.splitlines():\n                    if line.strip().lower().startswith(('startmoney', 'buildableheroesmp')):\n                        pass\n                hits += 1\nprint('архивов с шаблоном Изенгарда:', hits)\n"
+    },
+    {
+      "action": "python",
+      "code": "import os, subprocess, sys\nrepo = os.path.join(os.environ['USERPROFILE'], 'bfme-mod')\nscript = os.path.join(repo, 'tools', 'mapini', 'apply_to_big.py')\nmanifest = os.path.join(repo, 'maps', 'helms-deep', 'isengard.manifest.json')\nsrc = None\ntry:\n    import importlib.util\n    spec = importlib.util.spec_from_file_location('bfme_big_tool', os.path.join(repo, 'tools', 'big', 'big.py'))\n    big = importlib.util.module_from_spec(spec)\n    sys.modules['bfme_big_tool'] = big\n    spec.loader.exec_module(big)\n    for root, dirs, files in os.walk(r'C:\\RotWK'):\n        for fn in files:\n            if not fn.lower().endswith('.big'):\n                continue\n            p = os.path.join(root, fn)\n            try:\n                arch = big.BigArchive(p)\n            except Exception:\n                continue\n            for entry in arch.entries:\n                if 'playertemplate' in entry.name.lower():\n                    txt = arch.read_entry(entry).decode('cp1251', errors='replace')\n                    if 'PlayerTemplate FactionIsengard' in txt:\n                        src = p\n                        break\n            if src:\n                break\n        if src:\n            break\nexcept Exception as exc:\n    print('поиск упал:', exc)\nprint('источник:', src)\nif src:\n    cmd = [sys.executable, script, '--manifest', manifest, '--source-big', src, '--dry-run']\n    r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace')\n    print(r.stdout[-4000:])\n    print('STDERR:', r.stderr[-800:])\n"
+    }
+  ]
+}

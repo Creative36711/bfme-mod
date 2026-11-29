@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Точечные правки map.ini: тот же набор операций, что у PowerShell-агента.
 
-Зеркало функций `Set-MapValue` / `Set-MapTokens` из `agent/build-agent.ps1`.
+Зеркало функций `Set-MapValue` / `Set-MapTokens` из `agent/bfme-agent.ps1`.
 Зачем два раза: на ПК агент работает без python, но каждая операция обязана
 быть проверяемой здесь, в тестах и в CI. Поведение обязано совпадать —
 на это есть тесты `tools/agent/tests/test_mapedit.py`.

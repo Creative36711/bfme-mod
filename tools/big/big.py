@@ -216,12 +216,15 @@ def cmd_list_all(args) -> int:
 
 
 # ------------------------------------------------------------------- writing --
-def create_archive(path: str, files: dict[str, bytes], version: bytes = b'BIGF') -> int:
+def create_archive(path: str, files: dict[str, bytes], version: bytes = b'BIGF',
+                   force: bool = False) -> int:
     """Собрать BIGF/BIG4 из словаря {имя_в_архиве: байты}.
 
     Формат записи обратен чтению: заголовок, таблица (offset,size,name\0),
     затем данные подряд. Для map.ini это не нужно, для «патч-архива INI» — да.
     """
+    if os.path.exists(path) and not force:
+        raise BigError(f'{path} уже существует (force=True чтобы перезаписать)')
     names = list(files)
     header_len = 16
     table_len = sum(8 + len(n.encode('latin-1', errors='replace')) + 1 for n in names)
@@ -259,7 +262,7 @@ def cmd_create(args) -> int:
     if os.path.exists(args.archive) and not args.force:
         print(f'{args.archive} уже существует (--force чтобы перезаписать)', file=sys.stderr)
         return 1
-    size = create_archive(args.archive, files)
+    size = create_archive(args.archive, files, force=args.force)
     print(f'создан {args.archive}: {len(files)} файлов, {human(size)}')
     return 0
 
