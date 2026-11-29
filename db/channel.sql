@@ -12,8 +12,8 @@
 --     sha256 (agent_host_tokens), сам токен лежит в %USERPROFILE%\desktop-bridge\channel.token;
 --   * функции SECURITY DEFINER проверяют токен и работают с таблицами сами,
 --     таблицы закрыты RLS (никаких anon-политик на запись);
---   * регистрация нового ПК — agent_enroll: заголовок x-agent-enroll + один
---     токен на хост (перезаписать чужой нельзя).
+--   * регистрация ПК — agent_enroll: заголовок x-agent-enroll, токен можно
+--     пере-регистрировать (это же делает мост, когда сервер его не узнал).
 -- ============================================================================
 
 create extension if not exists pgcrypto;
@@ -56,13 +56,15 @@ $$;
 create or replace function agent_enroll(p_host text, p_token_sha text)
 returns boolean language plpgsql security definer set search_path = public, extensions as $$
 declare
-    taken boolean;
+    hdr text;
 begin
-    if coalesce(current_setting('request.headers', true)::json->>'x-agent-enroll', '') <> 'desktop-bridge-2026' then
+    hdr := coalesce(current_setting('request.headers', true)::json->>'x-agent-enroll', '');
+    -- принимаем и новый, и прежний заголовок (уже установленные ПК)
+    if hdr not in ('desktop-bridge-2026', 'bfme-2026') then
         return false;
     end if;
-    select exists (select 1 from agent_host_tokens where host = p_host and token_sha256 <> p_token_sha) into taken;
-    if taken then return false; end if;
+    -- перезапись разрешена: иначе ПК, однажды записав токен, навсегда застревает
+    -- с ним, даже если база его больше не знает (например, после миграции)
     insert into agent_host_tokens (host, token_sha256) values (p_host, p_token_sha)
     on conflict (host) do update set token_sha256 = excluded.token_sha256;
     return true;

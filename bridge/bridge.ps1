@@ -493,6 +493,16 @@ function Get-AgentToken {
     return ''
 }
 
+function Test-Elevated {
+    <# Запущено ли окно от администратора. Мосту это не нужно и даже вредно:
+       файлы, созданные с повышенными правами, потом недоступны обычному запуску. #>
+    try {
+        $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+        return (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole(
+            [Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch { return $false }
+}
+
 function Get-CurrentUserSid {
     try {
         $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -1041,6 +1051,10 @@ function Mode-Setup {
 
     Head '1/4 окружение'
     Ok ("PowerShell {0}" -f $PSVersionTable.PSVersion)
+    if (Test-Elevated) {
+        Warn2 'окно запущено от администратора - мосту это не нужно'
+        Warn2 'закрой и запусти setup.bat обычным двойным щелчком (иначе права на файлы могут «залипнуть»)'
+    }
     if (Get-Command python -ErrorAction SilentlyContinue) { Ok ("python: " + (& python --version 2>&1)) } else { Warn2 'python не найден (шаги python работать не будут)' }
     if (Get-Command git -ErrorAction SilentlyContinue) { Ok ("git: " + (& git --version)) } else { Warn2 'git не найден (обновления будут через архив)' }
     Ok ("мост: $BridgeRoot")
@@ -1290,6 +1304,7 @@ function Mode-Run {
     Say '  закрой окно (или stop.bat) - мост остановится.' 'DarkGray'
     Write-Host ''
     Log ("мост стартовал: хост {0}, канал {1}, интервал {2} c" -f $env:COMPUTERNAME, $script:Channel, $interval) 'ok'
+    if (Test-Elevated) { Log 'внимание: мост запущен от администратора (это не требуется)' 'warn' }
 
     $script:WindowDone = $false
     $lastBeat = [DateTime]::MinValue
