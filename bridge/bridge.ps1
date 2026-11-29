@@ -40,7 +40,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $BridgeName    = 'Desktop Bridge'
-$BridgeVersion = '2026-11-30.1'
+$BridgeVersion = '2026-11-30.2'
 $BridgeHome    = Join-Path $env:USERPROFILE 'desktop-bridge'
 $ConfigPath    = Join-Path $BridgeHome 'config.json'
 $LogPath       = Join-Path $BridgeHome 'logs\bridge.log'
