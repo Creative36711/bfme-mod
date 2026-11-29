@@ -48,7 +48,7 @@ $GameDir     = 'C:\RotWK'
 $GameExe     = 'C:\RotWK\lotrbfme2ep1.exe'
 $ResultBranch = 'agent-results'
 $TaskName    = 'BFME map bridge agent'
-$AgentVersion = '2026-11-30.2'
+$AgentVersion = '2026-11-30.3'
 $HereDir     = $PSScriptRoot
 if (-not $HereDir -and $MyInvocation -and $MyInvocation.MyCommand.Path) {
     $HereDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -781,11 +781,15 @@ function Invoke-PsStep {
     param($Step)
     if (-not (Test-Path $AgentHome)) { New-Item -ItemType Directory -Path $AgentHome -Force | Out-Null }
     $tmp = Join-Path $AgentHome '.tmp_step.ps1'
-    $head = "[Console]::OutputEncoding = [Text.Encoding]::UTF8`n" +
-            "$OutputEncoding = [Text.Encoding]::UTF8`n" +
-            "`$RepoRoot = r'$((Get-RepoDirOf) -replace "'", "''")'`n" +
-            "`$MapDirPath = r'$((Get-MapDir) -replace "'", "''")'`n" +
-            "`$GameDir = r'$GameDir'`n"
+    # Осторожно: это строка PowerShell. `$ нужно экранировать (`$), а вот `$OutputEncoding
+    # без экранирования подставит значение переменной — отсюда были ошибки парсинга.
+    $repoPath = (Get-RepoDirOf) -replace "'", "''"
+    $mapPath = (Get-MapDir) -replace "'", "''"
+    $head = "[Console]::OutputEncoding = `$([Text.Encoding]::UTF8)`n" +
+            "`$OutputEncoding = `$([Text.Encoding]::UTF8)`n" +
+            "`$RepoRoot = '$repoPath'`n" +
+            "`$MapDirPath = '$mapPath'`n" +
+            "`$GameDir = '$GameDir'`n"
     [IO.File]::WriteAllText($tmp, $head + [string]$Step.code, (New-Object Text.UTF8Encoding($true)))
 
     $ps = Join-Path $PSHOME 'powershell.exe'
