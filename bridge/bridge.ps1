@@ -63,6 +63,7 @@ $script:GitHubToken = ''
 $script:Plugins = @()
 $script:RestartAfterTask = $false
 $script:GitHubWarned = $false
+$script:WindowDone = $true
 $script:ChannelToken = ''
 $script:Quiet = $false
 
@@ -245,7 +246,9 @@ function Import-Plugins {
             }
             $script:Plugins += $mod
         } catch {
-            Log ("плагин не загрузился: $entry : " + $_.Exception.Message) 'warn'
+            $why = $_.Exception.Message
+            Log ("проект не загрузился: $entry : " + $why) 'warn'
+            if (-not $script:Quiet) { Warn2 ("проект {0} не загрузился: {1}" -f $id, $why) }
         }
     }
     return $script:Plugins
@@ -956,7 +959,7 @@ function Mode-Setup {
     Say ''
     Say '  GitHub (резервный канал, необязательно).' 'DarkGray'
     if ($oldToken) {
-        Ok ('токен GitHub уже сохранён на этом ПК ({0}...{1}), Enter = оставить' -f $oldToken.Substring(0, 4), $oldToken.Substring($oldToken.Length - 4))
+        Ok ('токен GitHub уже сохранён на этом ПК (….{0}), Enter = оставить' -f $oldToken.Substring([Math]::Max(0, $oldToken.Length - 4)))
     } else {
         Say '  classic token со scope repo: https://github.com/settings/tokens' 'DarkGray'
     }
@@ -1066,6 +1069,9 @@ function Mode-Setup {
     }
     Mode-SelfTest | Out-Null
 
+    if ($script:Repo -and -not $script:GitHubToken) {
+        Warn2 'GitHub-канал выключен: нет токена (бот работает только на канале Supabase)'
+    }
     if ($script:PrepareOnly) {
         Say ''
         Say '  конфигурация сохранена; мост откроется при запуске start.bat' 'Gray'
@@ -1161,6 +1167,7 @@ function Mode-Run {
     Write-Host ''
     Log ("мост стартовал: хост {0}, канал {1}, интервал {2} c" -f $env:COMPUTERNAME, $script:Channel, $interval) 'ok'
 
+    $script:WindowDone = $false
     $lastBeat = [DateTime]::MinValue
     try {
         do {
@@ -1182,6 +1189,7 @@ function Mode-Run {
                 Log 'код обновился — перезапускаю мост, чтобы работала новая версия' 'ok'
                 $script:RestartAfterTask = $false
 $script:GitHubWarned = $false
+$script:WindowDone = $true
 $script:ChannelToken = ''
                 if ($mine) { try { $mutex.ReleaseMutex() } catch { }; $mine = $false }
                 Start-Sleep -Milliseconds 300
@@ -1195,6 +1203,10 @@ $script:ChannelToken = ''
         if (Test-Path $SessionFile) { Remove-Item $SessionFile -Force -ErrorAction SilentlyContinue }
         $null = Uninstall-Watchdog
         Log 'сессия закрыта' 'warn'
+        if (-not $script:WindowDone) {
+            Write-Host ''
+            Say '  мост остановлен. причина - выше в этом окне (и в логе).' 'Yellow'
+        }
         if ($mine) { try { $mutex.ReleaseMutex() } catch { } }
     }
     return 0
@@ -1303,7 +1315,10 @@ try {
     Log ($_.ScriptStackTrace) 'error'
     Write-Host ''
     Say ("  ошибка: {0}" -f $_.Exception.Message) 'Red'
+    if ($_.ScriptStackTrace) {
+        foreach ($ln in @($_.ScriptStackTrace -split "`r?`n" | Select-Object -First 4)) { Say ("    " + $ln) 'DarkGray' }
+    }
     Say ("  лог: {0}" -f (Get-LogPath)) 'DarkGray'
-    if ($Mode -ne 'run') { Read-Host '  Enter - закрыть' }
+    if ($Mode -ne 'run' -and -not $script:Quiet) { Read-Host '  Enter - закрыть' }
     exit 1
 }
