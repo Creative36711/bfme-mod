@@ -192,6 +192,26 @@ def test_module_header_is_not_a_value_line(tmpdir):
     assert mapedit.balance_report(mapedit.split_lines(src)) == []
 
 
+def test_directives_are_not_block_headers(tmpdir):
+    """`RemoveModule ModuleTag_X` — директива, а не открытие блока (иначе ложный «лишний End»)."""
+    src = ('Object MordorBalrog\n'
+           '    RemoveModule ModuleTag_LifetimeUpdate\n'
+           'End\n'
+           'Object GondorFighter\n'
+           '    AddUpgrade = Upgrade_Foo\n'
+           '    RemoveUpgrade = Upgrade_Bar\n'
+           'End\n'
+           'Object GondorFighter 2\n'
+           '    BountyValue = 5\n'
+           'End\n')
+    assert mapedit.balance_report(mapedit.split_lines(src)) == []
+    p = tmpfile(tmpdir, src)
+    res = mapedit.apply_ops(p, [{'op': 'set', 'object': 'GondorFighter',
+                                 'key': 'BountyValue', 'value': '7'}])
+    assert res['status'] == 'ok'
+    assert mapedit.balance_report(mapedit.split_lines(mapedit.read_text(p))) == []
+
+
 if __name__ == '__main__':
     failed = 0
     with tempfile.TemporaryDirectory() as td:

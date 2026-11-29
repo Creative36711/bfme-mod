@@ -232,18 +232,27 @@ function Get-BodyIndexes {
 }
 
 function Test-BlockHeader {
-    <# Строка открывает блок? `Object Foo`, `Object Foo 2`, `Behavior = Body ModuleTag_X`. #>
+    <# Строка открывает блок?
+
+       Заголовки: `Object Foo`, `Object Foo 2`, `Behavior = Body ModuleTag_X`,
+                  `Upgrade Upgrade_Foo`, `DialogEvent Foo`.
+       Не заголовки: `RemoveModule ModuleTag_X` и прочие директивы map.ini,
+                     `Key = Value`, одиночные слова. #>
     param([string]$Line)
     $t = $Line.Trim()
     if ($t -eq '' -or $t.StartsWith(';') -or $t.StartsWith('//')) { return $false }
     if ($t -match '^(?i)End\b') { return $false }
+
     if ($t -match '=(?!=)') {
-        # `Behavior = Body ModuleTag_X` — заголовок модуля; `Key = Value` — нет
-        return ($t -match '^(?i)(Behavior|Draw|ClientBehavior|Weapon|Body|Module)\s*=\s*\S+\s+\S+')
+        # заголовок модуля: справа от '=' два слова, второе — ModuleTag_*
+        return ($t -match '^(?i)(Behavior|Draw|ClientBehavior|Weapon|Body|Module)\s*=\s*\S+\s+ModuleTag\S*')
     }
-    # заголовок верхнего уровня: тип + имя (в имени может быть больше одного слова:
-    # `Object Foo 2` — так карты обходят дубликаты)
-    return ($t -match '^(?i)(Object|Weapon|CommandSet|Upgrade|ModifierList|Armor|Science|SpecialPower|CommandButton|Locomotor|FXList|OCL|PlayerTemplate|MappedImage|WeaponBonus|AIBudget|Team|Side)\s+\S+')
+
+    $words = @($t -split '\s+' | Where-Object { $_ -ne '' })
+    if ($words.Count -lt 2) { return $false }
+    # директивы правки объектов: первое слово глаголом, второе — именем тега
+    if ($words[0] -match '^(?i)(RemoveModule|AddModule|ReplaceModule|AddUpgrade|RemoveUpgrade|RemoveAllUpgrades|AddScience|RemoveScience|AddBehavior|RemoveBehavior|ReplaceBehavior|RemoveWeapon|RemoveAllWeapons)$') { return $false }
+    return $true
 }
 
 function Get-BalanceReport {
@@ -743,7 +752,11 @@ function Mode-SelfTest {
             Say ("  {0,-10} : {1} строк, {2:N0} байт" -f $f, $lines.Count, (Get-Item $p).Length)
             if ($f -eq 'map.ini') {
                 $p2 = Get-BalanceReport $lines
-                Say ("  баланс     : {0}" -f $(if ($p2.Count -eq 0) { 'ок' } else { ($p2 -join '; ') })) $(if ($p2.Count -eq 0) { 'Green' } else { 'Yellow' })
+                if ($p2.Count -eq 0) {
+                    Say '  баланс     : ок' 'Green'
+                } else {
+                    Say ("  баланс     : замечаний {0} (правку не блокируют)" -f $p2.Count) 'Yellow'
+                }
             }
         } else { Say "  $f : нет" 'Yellow' }
     }
