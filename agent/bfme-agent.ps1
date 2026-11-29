@@ -48,7 +48,7 @@ $GameDir     = 'C:\RotWK'
 $GameExe     = 'C:\RotWK\lotrbfme2ep1.exe'
 $ResultBranch = 'agent-results'
 $TaskName    = 'BFME map bridge agent'
-$AgentVersion = '2026-11-30.3'
+$AgentVersion = '2026-11-30.4'
 $HereDir     = $PSScriptRoot
 if (-not $HereDir -and $MyInvocation -and $MyInvocation.MyCommand.Path) {
     $HereDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -775,22 +775,31 @@ function Invoke-SelfUpdate {
 function Invoke-PsStep {
     <# Выполнить PowerShell-код и вернуть вывод в UTF-8.
 
-       Раньше код уходил в `-Command` и результат читался в кодировке консоли:
-       кириллица в выводе превращалась в '?????'. Теперь код пишется в файл
-       (UTF-8 с BOM), а stdout/stderr дочернего процесса читаются как UTF-8. #>
+       Почему так сложно: и `-Command`, и чтение stdout давали кириллицу как
+       '?????' — кодировка консоли зависит от локали и от того, перенаправлен ли
+       вывод. Поэтому результат пишется дочерним процессом в файл через
+       Out-File -Encoding UTF8, а мы читаем уже готовый UTF-8. #>
     param($Step)
     if (-not (Test-Path $AgentHome)) { New-Item -ItemType Directory -Path $AgentHome -Force | Out-Null }
     $tmp = Join-Path $AgentHome '.tmp_step.ps1'
-    # Осторожно: это строка PowerShell. `$ нужно экранировать (`$), а вот `$OutputEncoding
-    # без экранирования подставит значение переменной — отсюда были ошибки парсинга.
+    $outFile = Join-Path $AgentHome '.tmp_step.out'
+    if (Test-Path $outFile) { Remove-Item $outFile -Force -ErrorAction SilentlyContinue }
+
     $repoPath = (Get-RepoDirOf) -replace "'", "''"
     $mapPath = (Get-MapDir) -replace "'", "''"
-    $head = "[Console]::OutputEncoding = `$([Text.Encoding]::UTF8)`n" +
-            "`$OutputEncoding = `$([Text.Encoding]::UTF8)`n" +
-            "`$RepoRoot = '$repoPath'`n" +
-            "`$MapDirPath = '$mapPath'`n" +
-            "`$GameDir = '$GameDir'`n"
-    [IO.File]::WriteAllText($tmp, $head + [string]$Step.code, (New-Object Text.UTF8Encoding($true)))
+    # одинарные кавычки: ничего не подставляется, `$OutputEncoding остаётся как есть
+    $head = @'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$OutputEncoding = [Text.Encoding]::UTF8
+'@
+    $head += "`$RepoRoot = '" + $repoPath + "'`n"
+    $head += "`$MapDirPath = '" + $mapPath + "'`n"
+    $head += "`$GameDir = '" + $GameDir + "'`n"
+
+    # весь вывод шага (включая stderr) уходит в файл, а не в консоль
+    $body = $head + "& {`n" + [string]$Step.code + "`n} *>&1 | Out-File -FilePath '" + ($outFile -replace "'", "''") +
+            "' -Encoding UTF8`n"
+    [IO.File]::WriteAllText($tmp, $body, (New-Object Text.UTF8Encoding($true)))
 
     $ps = Join-Path $PSHOME 'powershell.exe'
     if (-not (Test-Path $ps)) { $ps = 'powershell.exe' }
@@ -803,11 +812,17 @@ function Invoke-PsStep {
     $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
     $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
     $p = [Diagnostics.Process]::Start($psi)
-    $out = $p.StandardOutput.ReadToEnd()
-    $err = $p.StandardError.ReadToEnd()
-    $p.WaitForExit(600000) | Out-Null
-    $text = $out
-    if ($err) { $text = $text + "`n[stderr]`n" + $err }
+    $rawOut = $p.StandardOutput.ReadToEnd()
+    $rawErr = $p.StandardError.ReadToEnd()
+    $p.WaitForExit(900000) | Out-Null
+
+    $text = ''
+    if (Test-Path $outFile) {
+        $text = (Get-Content $outFile -Raw -Encoding UTF8)
+        if ($null -eq $text) { $text = '' }
+    }
+    if ($rawOut) { $text = $text + $rawOut }
+    if ($rawErr) { $text = $text + "`n[stderr]`n" + $rawErr }
     return @{ status = $(if ($p.ExitCode -eq 0) { 'ok' } else { 'error' }); output = $text.Trim(); exit_code = $p.ExitCode }
 }
 
