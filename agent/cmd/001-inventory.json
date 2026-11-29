@@ -1,18 +1,18 @@
 {
   "id": "001-inventory",
-  "note": "Что реально лежит на ПК: папка игры, все .big (с версией и числом файлов), тулчейн, текущие map.ini/map.str. Только чтение.",
+  "note": "Разведка ПК: корень игры, все .big, шаблоны игроков (StartMoney/BuildableHeroesMP) прямо из архивов, тулчейн. Только чтение.",
   "steps": [
     {
       "action": "ps",
-      "code": "$p='C:\\RotWK'; if (-not (Test-Path $p)) { 'НЕТ C:\\RotWK' } else { '--- корень игры ---'; Get-ChildItem $p | Select-Object Mode,Name,@{n='MB';e={if(-not $_.PSIsContainer){[math]::Round($_.Length/1MB,1)}}} | Format-Table -AutoSize | Out-String; '--- exe ---'; Get-ChildItem $p -Filter *.exe | Select-Object Name,Length,LastWriteTime | Format-Table -AutoSize | Out-String }"
+      "code": "'--- exe ---'; Get-ChildItem 'C:\\RotWK' -Filter *.exe | Select-Object Name,Length,LastWriteTime | Format-Table -AutoSize | Out-String; '--- big ---'; Get-ChildItem 'C:\\RotWK' -Recurse -Include *.big -ErrorAction SilentlyContinue | Select-Object FullName,@{n='MB';e={[math]::Round($_.Length/1MB,1)}} | Sort-Object FullName | Format-Table -AutoSize | Out-String"
     },
     {
       "action": "python",
-      "code": "import os, subprocess, sys\ntool = os.path.join(os.environ['USERPROFILE'], 'bfme-mod', 'tools', 'big', 'big.py')\nif not os.path.exists(tool):\n    tool = os.path.join(r'C:\\Projects\\bfme-mod', 'tools', 'big', 'big.py')\nr = subprocess.run([sys.executable, tool, 'list-all', r'C:\\RotWK'], capture_output=True, text=True, encoding='utf-8', errors='replace')\nprint(r.stdout)\nprint(r.stderr)"
+      "code": "import os, subprocess, sys\nrepo = os.path.join(os.environ['USERPROFILE'], 'bfme-mod')\ntool = os.path.join(repo, 'tools', 'big', 'big.py')\nr = subprocess.run([sys.executable, tool, 'list-all', r'C:\\RotWK'], capture_output=True, text=True, encoding='utf-8', errors='replace')\nprint(r.stdout[-6000:])\nprint(r.stderr[-2000:])"
     },
     {
-      "action": "lint",
-      "map_dir": "C:\\Users\\Creative\\AppData\\Roaming\\My Rise of the Witch-king Files\\Maps\\helms deep ai"
+      "action": "python",
+      "code": "import importlib.util, os, sys\nrepo = os.path.join(os.environ['USERPROFILE'], 'bfme-mod')\nspec = importlib.util.spec_from_file_location('bfme_big_tool', os.path.join(repo, 'tools', 'big', 'big.py'))\nbig = importlib.util.module_from_spec(spec)\nsys.modules['bfme_big_tool'] = big\nspec.loader.exec_module(big)\nseen = 0\nfor root, dirs, files in os.walk(r'C:\\RotWK'):\n    for fn in files:\n        if not fn.lower().endswith('.big'):\n            continue\n        path = os.path.join(root, fn)\n        try:\n            arch = big.BigArchive(path)\n        except Exception:\n            continue\n        for entry in arch.entries:\n            if entry.ext != 'ini' or 'playertemplate' not in entry.name.lower():\n                continue\n            text = arch.read_entry(entry).decode('cp1251', errors='replace')\n            block = None\n            for line in text.splitlines():\n                s = line.strip()\n                low = s.lower()\n                if low.startswith('playertemplate '):\n                    block = s.split()[1] if len(s.split()) > 1 else s\n                    if 'isengard' in low:\n                        print('ARCHIVE', os.path.basename(path), entry.name, '->', s)\n                elif block and 'isengard' in block.lower() and low.startswith(('startmoney', 'buildableheroesmp', 'buildableringheroesmp')):\n                    print('   ', s)\n            seen += 1\nprint('playertemplate.ini файлов прочитано:', seen)\n"
     }
   ]
 }

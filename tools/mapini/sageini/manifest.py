@@ -343,6 +343,52 @@ def diff_summary(changes: list[Change]) -> str:
     return head + '\n' + '\n'.join(f'  {c}' for c in changes)
 
 
+# ---------------------------------------------------------------------------
+# Патч-архив: положить изменённые PlayerTemplate / Object в .big мода,
+# чтобы правка работала на всей карте, а не только в её папке.
+# ---------------------------------------------------------------------------
+def find_block_text(text: str, name: str, block_type: str = 'PlayerTemplate') -> str | None:
+    """Вырезать текст блока `<type> <name> ... End` (вместе с вложенными)."""
+    lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
+    from .manifest import _object_span  # локальный импорт: избегаем циклов
+    span = _object_span(lines, block_type, name)
+    if not span:
+        return None
+    return '\n'.join(lines[span[0]:span[1] + 1]) + '\n'
+
+
+def build_patch_inis(base_ini_text: str, manifest: dict,
+                     patch_objects: list[str] | None = None,
+                     patch_templates: list[str] | None = None) -> dict[str, str]:
+    """Вернуть {имя_файла_в_архиве: текст} для патч-архива.
+
+    Логика: берём исходный INI (из .big мода), применяем к нему manifest
+    (objects + new_blocks) и кладём изменённые блоки отдельным файлом
+    `data/ini/bfme_map_patch.ini`, который игра читает после основных.
+    """
+    updated, _changes = apply_manifest(base_ini_text, manifest)
+    chunks: list[str] = [
+        '; сгенерировано mapkit: патч карты, читается движком после основных INI',
+    ]
+    for name in (patch_templates or []):
+        blk = find_block_text(updated, name, 'PlayerTemplate')
+        if blk:
+            chunks.append(blk.rstrip())
+    for name in (patch_objects or []):
+        blk = find_block_text(updated, name, 'Object')
+        if blk:
+            chunks.append(blk.rstrip())
+    for nb in manifest.get('new_blocks', []) or []:
+        if nb['type'] in ('PlayerTemplate', 'Object'):
+            continue
+        lines = [f"{nb['type']} {nb['name']}"]
+        for k, v in (nb.get('entries') or {}).items():
+            lines.append(f'    {k} = {v}')
+        lines.append('End')
+        chunks.append('\n'.join(lines))
+    return {'data/ini/bfme_map_patch.ini': '\n\n'.join(chunks) + '\n'}
+
+
 def load_manifest(path: str) -> dict:
     with open(path, 'r', encoding='utf-8') as fh:
         return json.load(fh)

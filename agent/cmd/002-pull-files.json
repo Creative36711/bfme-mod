@@ -1,18 +1,19 @@
 {
   "id": "002-pull-files",
-  "note": "Забрать текущие map.ini и map.str в ветку agent-results, чтобы я видел реальное содержимое.",
+  "note": "Выгрузить текущие map.ini и map.str в ветку agent-results, чтобы я видел их содержимое.",
   "steps": [
     {
       "action": "pull",
-      "map_dir": "C:\\Users\\Creative\\AppData\\Roaming\\My Rise of the Witch-king Files\\Maps\\helms deep ai",
       "name": "map.ini",
       "as": "helms-deep-map.ini"
     },
     {
       "action": "pull",
-      "map_dir": "C:\\Users\\Creative\\AppData\\Roaming\\My Rise of the Witch-king Files\\Maps\\helms deep ai",
       "name": "map.str",
       "as": "helms-deep-map.str"
+    },
+    {
+      "action": "lint"
     }
   ]
 }
