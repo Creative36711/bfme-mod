@@ -603,10 +603,11 @@ function Get-SupabaseCfg {
     $cfg = Load-Config
     if ($cfg -and $cfg.supabase -and $cfg.supabase.url -and $cfg.supabase.key) { return $cfg.supabase }
     $repoRoot = Get-RepoDirOf
-    $plain = Join-Path $repoRoot 'config\supabase.json'
-    if (Test-Path $plain) {
+    foreach ($name in @('supabase.public.json', 'supabase.json')) {
+        $p = Join-Path $repoRoot ('config\' + $name)
+        if (-not (Test-Path $p)) { continue }
         try {
-            $c = Get-Content $plain -Raw -Encoding UTF8 | ConvertFrom-Json
+            $c = Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json
             if ($c.url -and $c.key) { return $c }
         } catch { }
     }
@@ -1011,11 +1012,9 @@ function Mode-Setup {
     Ok 'config.json сохранён (скрытый)'
 
     # агент мог уже работать со старой версией/старым конфигом — гасим его
-    $old = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -and $_.CommandLine -match 'bfme-agent\.ps1' -and $_.ProcessId -ne $PID })
-    if ($old.Count -gt 0) {
-        foreach ($proc in $old) { try { Stop-Process -Id $proc.ProcessId -Force } catch { } }
-        Say ("  старый агент остановлен (процессов: {0})" -f $old.Count) 'DarkGray'
+    $killed = Stop-AgentProcesses
+    if ($killed -gt 0) {
+        Say ("  старый агент остановлен (процессов: {0})" -f $killed) 'DarkGray'
         Start-Sleep -Milliseconds 800
     }
 
@@ -1115,6 +1114,16 @@ function Mode-Run {
     if ($sb -and -not (Get-AgentToken)) { Install-AgentToken $sb | Out-Null }
     $interval = if ($sb) { 5 } elseif ($cfg.poll_seconds) { [Math]::Max(30, [int]$cfg.poll_seconds) } else { 30 }
 
+    # свежий код при старте: агент живёт в фоне неделями, а правки идут в main
+    try {
+        $u = Invoke-SelfUpdate @{}
+        Log ("обновление: " + ($u.output -replace "`r`n", ' / ')) 'info'
+        if ($u.output -match 'обновлено из git') {
+            $MapDir = Get-MapDir
+            $RepoDir = Get-RepoDirOf
+        }
+    } catch { Log ("обновление не прошло: " + $_.Exception.Message) 'warn' }
+
     Log ("агент стартовал: хост {0}, канал {1}, интервал {2} c" -f $env:COMPUTERNAME, $(if ($sb) { 'Supabase' } else { 'GitHub' }), $interval) 'ok'
     $lastBeat = [DateTime]::MinValue
     do {
@@ -1142,7 +1151,11 @@ function Install-AgentTask {
     $scriptPath = if ($PSCommandPath) { $PSCommandPath } else { Join-Path $AgentHome 'bfme-agent.ps1' }
     $arg = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`" run"
 
-    $action = New-ScheduledTaskAction -Execute $ps -Argument $arg -WorkingDirectory $AgentHome
+    $workDir = if ($scriptPath -match '\\agent\\') { Split-Path -Parent $scriptPath } else { $AgentHome }
+    $action = New-ScheduledTaskAction -Execute $ps -Argument $arg -WorkingDirectory $workDir
+    # два триггера: вход в систему и каждые 15 минут (если процесс упал или его убили)
+    # ВНИМАНИЕ: в спланированном задании не должно быть цикла или ожидания ввода —
+    # задача с триггером повторения не запустится, пока жива предыдущая.
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
@@ -1186,13 +1199,20 @@ function Sync-RepoFiles {
     else { Move-Item $root $Target }
 }
 
-function Mode-Stop {
-    $found = $false
+function Stop-AgentProcesses {
+    <# Погасить все копии агента, кроме текущего процесса. #>
+    $killed = 0
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -and $_.CommandLine -match 'bfme-agent\.ps1" run|bfme-agent\.ps1 run' -and $_.ProcessId -ne $PID } |
-        ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force; $found = $true } catch { } }
+        Where-Object { $_.CommandLine -and $_.CommandLine -match 'bfme-agent\.ps1' -and $_.ProcessId -ne $PID } |
+        ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force; $killed++ } catch { } }
+    return $killed
+}
+
+function Mode-Stop {
+    $killed = Stop-AgentProcesses
+    $found = $killed -gt 0
     $t = Uninstall-AgentTask
-    Say ("  агент остановлен: {0}" -f $(if ($found) { 'да' } else { 'процесс не найден' }))
+    Say ("  агент остановлен: {0}" -f $(if ($found) { "да, процессов: $killed" } else { 'процесс не найден' }))
     Say ("  автозапуск снят: {0}" -f $(if ($t) { 'да' } else { 'задачи не было' }))
     Read-Host '  Enter - закрыть'
     return 0
