@@ -40,7 +40,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $BridgeName    = 'Desktop Bridge'
-$BridgeVersion = '2026-11-30.3'
+$BridgeVersion = '2026-11-30.4'
 $BridgeHome    = Join-Path $env:USERPROFILE 'desktop-bridge'
 $ConfigPath    = Join-Path $BridgeHome 'config.json'
 $LogPath       = Join-Path $BridgeHome 'logs\bridge.log'
@@ -95,8 +95,26 @@ function Write-TextFile {
         try { (Get-Item $Path).Attributes = 'Normal' } catch { }
     }
     $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($Text)
-    $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
-    try { $fs.Write($bytes, 0, $bytes.Length) } finally { $fs.Dispose() }
+    $attempt = {
+        $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+        try { $fs.Write($bytes, 0, $bytes.Length) } finally { $fs.Dispose() }
+    }
+    try {
+        & $attempt
+    } catch {
+        # файл остался от запуска с другими правами: возвращаем себе владение и доступ
+        if (Test-Path $Path) {
+            $null = Set-OwnerCurrentUser $Path
+            Grant-CurrentUser $Path
+        } else {
+            $parent = Split-Path $Path -Parent
+            if ($parent -and (Test-Path $parent)) {
+                $null = Set-OwnerCurrentUser $parent
+                Grant-CurrentUser $parent
+            }
+        }
+        & $attempt
+    }
     if ($Hidden) {
         try { (Get-Item $Path).Attributes = 'Hidden' } catch { }
     }
@@ -511,10 +529,30 @@ function Get-CurrentUserSid {
 }
 
 function Grant-CurrentUser {
-    <# Дать текущему пользователю полный доступ к файлу, не ломая наследование. #>
+    <# Дать текущему пользователю полный доступ к файлу, не ломая наследование.
+       Права выдаём по SID: у учётной записи Microsoft имя вида "DOMAIN\user"
+       не совпадает с настоящим, и icacls молча пишет ACL на несуществующего. #>
     param([string]$Path)
+    if (-not (Test-Path $Path)) { return }
+    $sid = Get-CurrentUserSid
+    if ($sid) {
+        try { & icacls $Path /grant:r "*$sid:(F)" 2>&1 | Out-Null; return } catch { }
+    }
     $who = if ($env:USERDOMAIN) { "$($env:USERDOMAIN)\$($env:USERNAME)" } else { $env:USERNAME }
     try { & icacls $Path /grant:r "${who}:(F)" 2>&1 | Out-Null } catch { }
+}
+
+function Set-OwnerCurrentUser {
+    <# Владелец файла может вернуть себе права даже когда ACL пуст. #>
+    param([string]$Path)
+    try {
+        $sid = Get-CurrentUserSid
+        if (-not $sid) { return $false }
+        $acl = Get-Acl $Path
+        $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier($sid)))
+        Set-Acl -Path $Path -AclObject $acl
+        return $true
+    } catch { return $false }
 }
 
 function Repair-BridgeHome {
@@ -522,10 +560,13 @@ function Repair-BridgeHome {
        недоступны на запись. Возвращаем права текущему пользователю. #>
     if (-not (Test-Path $BridgeHome)) { return }
     try {
-        $who = if ($env:USERDOMAIN) { "$($env:USERDOMAIN)\$($env:USERNAME)" } else { $env:USERNAME }
-        & icacls $BridgeHome /grant:r "${who}:(OI)(CI)F" /T /C 2>&1 | Out-Null
+        $null = Set-OwnerCurrentUser $BridgeHome
+        Grant-CurrentUser $BridgeHome
+        $sid = Get-CurrentUserSid
+        if ($sid) { & icacls $BridgeHome /grant:r "*$sid:(OI)(CI)F" /T /C 2>&1 | Out-Null }
         foreach ($f in @(Get-ChildItem $BridgeHome -File -Force -Recurse -ErrorAction SilentlyContinue)) {
             try { if ($f.Attributes -band [IO.FileAttributes]::Hidden) { $f.Attributes = 'Normal' } } catch { }
+            $null = Set-OwnerCurrentUser $f.FullName
             Grant-CurrentUser $f.FullName
         }
         Log 'права на каталог моста восстановлены для текущего пользователя'
@@ -1033,6 +1074,11 @@ function Mode-Setup {
     Say "  $BridgeName - setup" 'White'
     Say '  ====================' 'DarkGray'
     if (-not (Test-Path $BridgeHome)) { New-Item -ItemType Directory -Path $BridgeHome -Force | Out-Null }
+    # прошлые версии/запуски могли оставить файлы без прав: починим до чтения конфига
+    if (-not (Test-BridgeHomeWritable)) {
+        Say '  каталог моста недоступен на запись - восстанавливаю права' 'Yellow'
+        Repair-BridgeHome
+    }
 
     $cfgOld = Load-Config
     $legacyCfg = Get-LegacyConfig
@@ -1249,6 +1295,10 @@ function Mode-Run {
         return 0
     }
 
+    if (-not (Test-BridgeHomeWritable)) {
+        Log 'каталог моста недоступен на запись - чиня права' 'warn'
+        Repair-BridgeHome
+    }
     $cfg = Load-Config
     if (-not $cfg) { Log 'нет config.json - запусти setup.bat' 'error'; return 1 }
     if (-not (Test-BridgeHomeWritable)) {
