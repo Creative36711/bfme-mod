@@ -1,0 +1,22 @@
+name: mapkit
+
+on:
+  push:
+    branches: [main, 'arena/**']
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: unit tests (sageini)
+        run: python tools/mapini/tests/test_sageini.py
+      - name: manifests are valid json
+        run: |
+          for f in maps/*/map.manifest.json maps/*/str.manifest.json; do
+            [ -f "$f" ] && python -c "import json,sys; json.load(open(sys.argv[1]))" "$f" && echo "ok $f"
+          done

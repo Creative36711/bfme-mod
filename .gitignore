@@ -1,0 +1,7 @@
+# секреты и локальное состояние
+config.json
+*.bak
+_agent-backup/
+__pycache__/
+*.pyc
+.venv/
