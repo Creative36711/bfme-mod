@@ -48,7 +48,7 @@ $GameDir     = 'C:\RotWK'
 $GameExe     = 'C:\RotWK\lotrbfme2ep1.exe'
 $ResultBranch = 'agent-results'
 $TaskName    = 'BFME map bridge agent'
-$AgentVersion = '2026-11-29.3'
+$AgentVersion = '2026-11-30.1'
 $HereDir     = $PSScriptRoot
 if (-not $HereDir -and $MyInvocation -and $MyInvocation.MyCommand.Path) {
     $HereDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -516,12 +516,96 @@ function Publish-Result {
     catch { Log "не смог опубликовать $path : $($_.Exception.Message)" 'error'; return $false }
 }
 
+function Get-RandomHex {
+    param([int]$Bytes = 32)
+    $buf = New-Object byte[] $Bytes
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($buf) } finally { $rng.Dispose() }
+    return (-join ($buf | ForEach-Object { $_.ToString('x2') }))
+}
+
+function Get-Sha256Hex {
+    param([string]$Text)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $bytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)) } finally { $sha.Dispose() }
+    return (-join ($bytes | ForEach-Object { $_.ToString('x2') }))
+}
+
+function Get-AgentToken {
+    <# Токен канала Supabase. Лежит только на этом ПК; в базе — его sha256.
+       Первый запуск: генерируем, сохраняем рядом с config.json и регистрируем (agent_enroll). #>
+    $c = Load-Config
+    if ($c -and $c.agent_token) { return $c.agent_token }
+    $path = Join-Path $AgentHome 'agent.token'
+    if (Test-Path $path) {
+        $t = (Get-Content $path -Raw -ErrorAction SilentlyContinue)
+        if ($t) { return $t.Trim() }
+    }
+    return ''
+}
+
+function Install-AgentToken {
+    <# Создать токен канала и попробовать зарегистрировать его в базе. #>
+    param($Sb)
+    if (-not (Test-Path $AgentHome)) { New-Item -ItemType Directory -Path $AgentHome -Force | Out-Null }
+    $path = Join-Path $AgentHome 'agent.token'
+    $tok = Get-RandomHex 32
+    [IO.File]::WriteAllText($path, $tok, [Text.Encoding]::UTF8)
+    try { (Get-Item $path).Attributes = 'Hidden' } catch { }
+    if (-not $Sb) { return $tok }
+    $sha = Get-Sha256Hex $tok
+    try {
+        $ok = Invoke-SbRpc -Sb $Sb -Fn 'agent_enroll' -Body @{ p_token_sha = $sha; p_host = $env:COMPUTERNAME } `
+            -ExtraHeaders @{ 'x-agent-enroll' = 'bfme-2026' }
+        if ($ok) { Log 'канал Supabase: токен зарегистрирован' 'ok' }
+        else { Log 'канал Supabase: регистрация отклонена (чужой хост уже зарегистрирован)' 'warn' }
+    } catch { Log ("регистрация токена: " + $_.Exception.Message) 'warn' }
+    return $tok
+}
+
+function Invoke-SbRpc {
+    <# POST /rest/v1/rpc/<fn> с публичным ключом. Права даёт agent_token внутри функции. #>
+    param($Sb, [string]$Fn, [hashtable]$Body, [hashtable]$ExtraHeaders = @{})
+    $headers = @{ apikey = $Sb.key; Authorization = "Bearer $($Sb.key)" }
+    foreach ($k in $ExtraHeaders.Keys) { $headers[$k] = $ExtraHeaders[$k] }
+    $json = ($Body | ConvertTo-Json -Depth 12 -Compress)
+    return Invoke-RestMethod -Method POST -Uri (($Sb.url.TrimEnd('/')) + '/rest/v1/rpc/' + $Fn) `
+        -Headers $headers -ContentType 'application/json' -Body $json
+}
+
+function Test-SbAgentChannel {
+    <# Проверка канала без записи в карту: hello + claim (claim берёт задачу, если она есть). #>
+    param($Sb)
+    $token = Get-AgentToken
+    if (-not $token) { return @{ ok = $false; reason = 'нет agent_token' } }
+    try {
+        $ok = Invoke-SbRpc -Sb $Sb -Fn 'agent_hello' -Body (Get-HelloBody $token)
+        if (-not $ok) { return @{ ok = $false; reason = 'токен не принят (agent_hello -> false)' } }
+        return @{ ok = $true; reason = 'канал agent_* работает' }
+    } catch {
+        return @{ ok = $false; reason = $_.Exception.Message }
+    }
+}
+
+function Get-HelloBody {
+    param([string]$Token)
+    $dir = Get-MapDir
+    $ini = Join-Path $dir 'map.ini'
+    return @{
+        p_token = $Token; p_host = $env:COMPUTERNAME; p_os = [Environment]::OSVersion.VersionString
+        p_root = $GameDir; p_map_dir = $dir
+        p_map_size = $(if (Test-Path $ini) { [int64](Get-Item $ini).Length } else { 0 })
+        p_version = $AgentVersion; p_mode = "run:$HereDir"
+    }
+}
+
 function Get-SupabaseCfg {
     $cfg = Load-Config
     if ($cfg -and $cfg.supabase -and $cfg.supabase.url -and $cfg.supabase.key) { return $cfg.supabase }
-    $localCopy = Get-RepoDirOf
-    $p = Join-Path $localCopy 'config\supabase.json'
-    if (Test-Path $p) {
+    $repoRoot = Get-RepoDirOf
+    foreach ($name in @('supabase.public.json', 'supabase.json')) {
+        $p = Join-Path $repoRoot ('config\' + $name)
+        if (-not (Test-Path $p)) { continue }
         try {
             $c = Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json
             if ($c.url -and $c.key) { return $c }
@@ -543,10 +627,16 @@ function Send-Heartbeat {
     param($Sb)
     $dir = Get-MapDir
     $ini = Join-Path $dir 'map.ini'
+    $token = Get-AgentToken
+    if ($token) {
+        $ok = Invoke-SbRpc -Sb $Sb -Fn 'agent_hello' -Body (Get-HelloBody $token)
+        if (-not $ok) { throw 'agent_token не принят' }
+        return
+    }
     $row = @{
         hostname = $env:COMPUTERNAME; os = [Environment]::OSVersion.VersionString
         installed = $true; bfme_root = $GameDir; map_dir = $dir
-        map_size = $(if (Test-Path $ini) { [int](Get-Item $ini).Length } else { 0 })
+        map_size = $(if (Test-Path $ini) { [int64](Get-Item $ini).Length } else { 0 })
         agent_version = $AgentVersion
         agent_mode = "run:$HereDir"
         last_seen = (Get-Date).ToUniversalTime().ToString('o')
@@ -570,6 +660,15 @@ function Get-CurrentTaskSupabase {
 
 function Send-TaskResultSupabase {
     param($Sb, $Task, $Result)
+    $token = Get-AgentToken
+    if ($token) {
+        $ok = Invoke-SbRpc -Sb $Sb -Fn 'agent_report' -Body @{
+            p_token = $token; p_task = $Task.id; p_status = $Result.status
+            p_result = $Result; p_host = $env:COMPUTERNAME
+        }
+        if (-not $ok) { throw 'agent_report отверг результат (токен?)' }
+        return
+    }
     $row = @{
         task_id = $Task.id; hostname = $env:COMPUTERNAME
         status = $Result.status; steps = $Result.steps
@@ -768,10 +867,13 @@ function Get-AgentStatus {
     try { $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop } catch { }
     $proc = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -and $_.CommandLine -match 'bfme-agent\.ps1' -and $_.ProcessId -ne $PID })
+    $sb = Get-SupabaseCfg
     return [ordered]@{
         configured = [bool]$cfg
         map_dir = (Get-MapDir)
         repo_dir = (Get-RepoDirOf)
+        channel = $(if (-not $sb) { 'только GitHub' } elseif (Get-AgentToken) { 'Supabase (токен канала есть)' } else { 'Supabase (нужен setup)' })
+        supabase = $(if ($sb) { $sb.url } else { 'нет' })
         autostart = $(if ($task) { [string]$task.State } else { 'нет' })
         processes = $proc.Count
         seen = $(if (Test-Path (Join-Path $AgentHome 'last_seen.json')) { (Get-Content (Join-Path $AgentHome 'last_seen.json') -Raw).Trim() } else { '' })
@@ -808,7 +910,13 @@ function Invoke-GitHubPoll {
 
 function Invoke-SupabasePoll {
     param($Sb)
-    $task = Get-CurrentTaskSupabase $Sb
+    $task = $null
+    $token = Get-AgentToken
+    if ($token) {
+        $rows = @(Invoke-SbRpc -Sb $Sb -Fn 'agent_claim' -Body @{ p_token = $token; p_host = $env:COMPUTERNAME })
+        if ($rows.Count -gt 0 -and $null -ne $rows[0] -and $rows[0].id) { $task = $rows[0] }
+    }
+    if (-not $task) { $task = Get-CurrentTaskSupabase $Sb }
     if (-not $task) { $task = Receive-SupabaseTask $Sb }
     if (-not $task) { return }
     Log "задача из Supabase: $($task.kind) $($task.title)" 'ok'
@@ -875,16 +983,40 @@ function Mode-Setup {
     $sbFile = Join-Path $RepoDir 'config\supabase.json'
     if (Test-Path $sbFile) {
         try { $sb = Get-Content $sbFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
-        if ($sb -and $sb.url) { Ok 'быстрый канал Supabase настроен' }
+        if ($sb -and $sb.url) { Ok 'быстрый канал Supabase: локальный ключ' }
+    }
+    if (-not $sb) {
+        $pubFile = Join-Path $RepoDir 'config\supabase.public.json'
+        if (Test-Path $pubFile) {
+            try { $sb = Get-Content $pubFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
+            if ($sb -and $sb.url) { Ok 'быстрый канал Supabase: публичный ключ + токен агента' }
+        }
     }
     if (-not $sb) { Warn2 'Supabase не настроен -> агент будет работать через GitHub (медленнее: до 60 c на задачу)' }
 
+    $agentToken = Get-AgentToken
+    if ($agentToken) {
+        Ok 'токен канала Supabase уже есть на этом ПК'
+    } elseif ($sb) {
+        try {
+            $agentToken = Install-AgentToken $sb
+            Ok 'токен канала Supabase создан и зарегистрирован'
+        } catch { Warn2 ("токен канала не создан: " + $_.Exception.Message) }
+    }
+
     Save-Config ([ordered]@{
         repo = $Repo; github_token = $Token; map_dir = $MapDir; repo_dir = $RepoDir
-        map_name = $MapName; game_exe = $GameExe; supabase = $sb
+        map_name = $MapName; game_exe = $GameExe; supabase = $sb; agent_token = $agentToken
         poll_seconds = 5; saved_at = (Get-Date).ToUniversalTime().ToString('o')
     })
     Ok 'config.json сохранён (скрытый)'
+
+    # агент мог уже работать со старой версией/старым конфигом — гасим его
+    $killed = Stop-AgentProcesses
+    if ($killed -gt 0) {
+        Say ("  старый агент остановлен (процессов: {0})" -f $killed) 'DarkGray'
+        Start-Sleep -Milliseconds 800
+    }
 
     Head '6/6 автозапуск и self test'
     if (-not $NoInstallTask) {
@@ -934,13 +1066,11 @@ function Mode-SelfTest {
     $sb = Get-SupabaseCfg
     Say ("  Supabase: {0}" -f $(if ($sb) { 'настроен' } else { 'нет' }))
     if ($sb) {
-        try {
-            $h = @{ apikey = $sb.key; Authorization = "Bearer $($sb.key)" }
-            $rows = @(Invoke-RestMethod -Uri (($sb.url.TrimEnd('/')) + '/rest/v1/tasks?select=id&limit=1') -Headers $h -Method GET)
-            Ok ("  канал Supabase: вижу очередь задач (строк: {0})" -f $rows.Count)
-        } catch {
-            Warn2 "Supabase не пускает: $($_.Exception.Message)"
-            Warn2 'нужен ключ service_role (Project Settings -> API Keys -> secret), anon не пройдёт RLS'
+        $check = Test-SbAgentChannel $sb
+        if ($check.ok) { Ok ('канал Supabase: ' + $check.reason) }
+        else {
+            Warn2 ('канал Supabase не отвечает: ' + $check.reason)
+            Warn2 'агент продолжит через GitHub; канал можно починить позже (update.bat)'
         }
     }
     if (-not $Token) { Err 'нет токена'; return 1 }
@@ -981,7 +1111,18 @@ function Mode-Run {
     Log ("карта: {0}" -f $MapDir)
     Log ("код:   {0}" -f $RepoDir)
     $sb = Get-SupabaseCfg
+    if ($sb -and -not (Get-AgentToken)) { Install-AgentToken $sb | Out-Null }
     $interval = if ($sb) { 5 } elseif ($cfg.poll_seconds) { [Math]::Max(30, [int]$cfg.poll_seconds) } else { 30 }
+
+    # свежий код при старте: агент живёт в фоне неделями, а правки идут в main
+    try {
+        $u = Invoke-SelfUpdate @{}
+        Log ("обновление: " + ($u.output -replace "`r`n", ' / ')) 'info'
+        if ($u.output -match 'обновлено из git') {
+            $MapDir = Get-MapDir
+            $RepoDir = Get-RepoDirOf
+        }
+    } catch { Log ("обновление не прошло: " + $_.Exception.Message) 'warn' }
 
     Log ("агент стартовал: хост {0}, канал {1}, интервал {2} c" -f $env:COMPUTERNAME, $(if ($sb) { 'Supabase' } else { 'GitHub' }), $interval) 'ok'
     $lastBeat = [DateTime]::MinValue
@@ -1010,7 +1151,11 @@ function Install-AgentTask {
     $scriptPath = if ($PSCommandPath) { $PSCommandPath } else { Join-Path $AgentHome 'bfme-agent.ps1' }
     $arg = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptPath`" run"
 
-    $action = New-ScheduledTaskAction -Execute $ps -Argument $arg -WorkingDirectory $AgentHome
+    $workDir = if ($scriptPath -match '\\agent\\') { Split-Path -Parent $scriptPath } else { $AgentHome }
+    $action = New-ScheduledTaskAction -Execute $ps -Argument $arg -WorkingDirectory $workDir
+    # два триггера: вход в систему и каждые 15 минут (если процесс упал или его убили)
+    # ВНИМАНИЕ: в спланированном задании не должно быть цикла или ожидания ввода —
+    # задача с триггером повторения не запустится, пока жива предыдущая.
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
@@ -1054,13 +1199,20 @@ function Sync-RepoFiles {
     else { Move-Item $root $Target }
 }
 
-function Mode-Stop {
-    $found = $false
+function Stop-AgentProcesses {
+    <# Погасить все копии агента, кроме текущего процесса. #>
+    $killed = 0
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -and $_.CommandLine -match 'bfme-agent\.ps1" run|bfme-agent\.ps1 run' -and $_.ProcessId -ne $PID } |
-        ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force; $found = $true } catch { } }
+        Where-Object { $_.CommandLine -and $_.CommandLine -match 'bfme-agent\.ps1' -and $_.ProcessId -ne $PID } |
+        ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force; $killed++ } catch { } }
+    return $killed
+}
+
+function Mode-Stop {
+    $killed = Stop-AgentProcesses
+    $found = $killed -gt 0
     $t = Uninstall-AgentTask
-    Say ("  агент остановлен: {0}" -f $(if ($found) { 'да' } else { 'процесс не найден' }))
+    Say ("  агент остановлен: {0}" -f $(if ($found) { "да, процессов: $killed" } else { 'процесс не найден' }))
     Say ("  автозапуск снят: {0}" -f $(if ($t) { 'да' } else { 'задачи не было' }))
     Read-Host '  Enter - закрыть'
     return 0
@@ -1074,6 +1226,8 @@ function Mode-Status {
     Say ("  код:           {0}" -f $st.repo_dir)
     Say ("  автозапуск:    {0}" -f $st.autostart)
     Say ("  процессов:     {0}" -f $st.processes)
+    Say ("  канал:         {0}" -f $st.channel)
+    Say ("  Supabase:      {0}" -f $st.supabase)
     if ($st.seen) { Say ("  последний раз: {0}" -f $st.seen) }
     Say ''
     return 0

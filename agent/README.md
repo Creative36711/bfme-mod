@@ -94,7 +94,8 @@ setup.bat
 | `status.bat`: `автозапуск: нет` | задача не зарегистрирована (редко мешает антивирус) — агент всё равно работает до перезагрузки |
 | `status.bat`: `процессов: 0` | `setup.bat` ещё раз или `bfme-agent.ps1 run` вручную, потом лог |
 | задач нет, лог пустой | агент запущен из другой папки: смотри строку «Код:» в конце setup |
-| Supabase «не пускает» | в `config/supabase.json` нужен secret/service-role ключ, anon таблиц не видит (RLS) |
+| `status.bat`: `канал: только GitHub` | нет `config/supabase.public.json` — сделай `update.bat`, затем `setup.bat` |
+| `status.bat`: `Supabase (нужен setup)` | нет токена канала: `setup.bat` создаст и зарегистрирует его |
 
 Тест канала без правок: задача `{"action":"lint"}` в `agent/cmd/` или
 `insert into tasks (kind, title, steps) values ('probe','ping','[{"action":"lint"}]'::jsonb);`
@@ -104,11 +105,20 @@ setup.bat
 
 | канал | задержка | когда используется |
 |---|---|---|
-| Supabase (`config/supabase.json`) | ~5 c | если ключ положен |
+| Supabase (RPC `agent_*`) | ~5 c | если в репозитории есть `config/supabase.public.json` |
 | GitHub (`agent/cmd`) | 30–60 c (кэш CDN) | всегда как резерв |
 
-Ключ в репозиторий не попадает: шаблон `config/supabase.example.json`,
-реальный файл — в `.gitignore`.
+Как устроен канал Supabase:
+
+- в репозитории лежит только **publishable/anon** ключ (`config/supabase.public.json`),
+  он не читает данные и ничего не пишет;
+- права даёт **токен агента**: setup генерирует его на ПК, в базе хранит только
+  `sha256` (`agent_host_tokens`), сам токен — в `%USERPROFILE%\bfme-agent\agent.token`
+  (скрытый). Перезаписать токен чужого ПК нельзя;
+- все операции идут через `SECURITY DEFINER` функции `agent_enroll`, `agent_hello`,
+  `agent_claim`, `agent_report`; таблицы закрыты RLS (`db/channel.sql`);
+- серверный ключ не нужен нигде: если он всё же положен в `config/supabase.json`,
+  агент тоже им пользуется (старый путь).
 
 ## Безопасность
 
