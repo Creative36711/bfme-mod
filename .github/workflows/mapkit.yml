@@ -30,10 +30,51 @@ jobs:
       - name: powershell parses cleanly
         run: |
           pip install --quiet tree_sitter tree_sitter_powershell
-          python tools/agent/pscheck.py bridge/bridge.ps1 projects/bfme/project.ps1
+          python tools/agent/pscheck.py bridge/bridge.ps1 projects/bfme/project.ps1 tools/agent/win_smoke.ps1
       - name: manifests and tasks are valid json
         run: |
           for f in maps/*/*.manifest.json projects/*/cmd/*.json bridge/cmd/*.json; do
             [ -f "$f" ] && python -c "import json,sys; json.load(open(sys.argv[1]))" "$f" && echo "ok $f"
           done
           python -c "import sys; sys.path.insert(0, 'tools/mapini'); from sageini.manifest import load_manifest, validate_manifest; m = load_manifest('maps/helms-deep/isengard.manifest.json'); bad = validate_manifest(m); print('manifest ok' if not bad else bad); raise SystemExit(1 if bad else 0)"
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: powershell parses cleanly (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          foreach ($f in @('bridge/bridge.ps1') + (Get-ChildItem projects -Recurse -Filter project.ps1 | ForEach-Object { $_.FullName })) {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) { Write-Host "ERROR $f : $($errors[0].Message)"; exit 1 }
+            Write-Host "ok $f"
+          }
+      - name: smoke test on Windows 5.1
+        shell: bash
+        run: |
+          set +e
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/agent/win_smoke.ps1 > smoke51.txt 2>&1
+          code=$?
+          cat smoke51.txt
+          echo "::notice title=probe-mechanism::probe ok, code=$code"
+          if [ $code -ne 0 ]; then
+            msg=$(tr -d '\r' < smoke51.txt | grep -E 'FAIL|ПРОВАЛ|Unexpected|Missing|Variable reference|At .*char|строка' | head -14 | tr '\n' '|')
+            [ -z "$msg" ] && msg=$(tr -d '\r' < smoke51.txt | tail -12 | tr '\n' '|')
+            echo "::error title=smoke-5.1::${msg}"
+            exit 1
+          fi
+      - name: smoke test on PowerShell 7
+        shell: bash
+        run: |
+          set +e
+          pwsh -NoProfile -File tools/agent/win_smoke.ps1 > smoke7.txt 2>&1
+          code=$?
+          cat smoke7.txt
+          if [ $code -ne 0 ]; then
+            msg=$(tr -d '\r' < smoke7.txt | grep -E 'FAIL|ПРОВАЛ|Exception|строка|error' | head -12 | tr '\n' '|')
+            [ -z "$msg" ] && msg=$(tr -d '\r' < smoke7.txt | tail -12 | tr '\n' '|')
+            echo "::error title=smoke-7::${msg}"
+            exit 1
+          fi

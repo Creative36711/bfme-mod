@@ -40,7 +40,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $BridgeName    = 'Desktop Bridge'
-$BridgeVersion = '2026-11-30.4'
+$BridgeVersion = '2026-11-30.5'
 $BridgeHome    = Join-Path $env:USERPROFILE 'desktop-bridge'
 $ConfigPath    = Join-Path $BridgeHome 'config.json'
 $LogPath       = Join-Path $BridgeHome 'logs\bridge.log'
@@ -91,8 +91,10 @@ function Write-TextFile {
     $dir = Split-Path $Path -Parent
     if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     if (-not $Text) { $Text = '' }
-    if (Test-Path $Path) {
-        try { (Get-Item $Path).Attributes = 'Normal' } catch { }
+    # Test-Path и Get-Item не видят скрытые файлы без -Force; FileStream на скрытом
+    # файле падает с "access denied". Поэтому работаем через [IO.File].
+    if ([IO.File]::Exists($Path)) {
+        try { [IO.File]::SetAttributes($Path, [IO.FileAttributes]::Normal) } catch { }
     }
     $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($Text)
     $attempt = {
@@ -103,7 +105,7 @@ function Write-TextFile {
         & $attempt
     } catch {
         # файл остался от запуска с другими правами: возвращаем себе владение и доступ
-        if (Test-Path $Path) {
+        if ([IO.File]::Exists($Path)) {
             $null = Set-OwnerCurrentUser $Path
             Grant-CurrentUser $Path
         } else {
@@ -116,14 +118,15 @@ function Write-TextFile {
         & $attempt
     }
     if ($Hidden) {
-        try { (Get-Item $Path).Attributes = 'Hidden' } catch { }
+        try { [IO.File]::SetAttributes($Path, [IO.FileAttributes]::Hidden) } catch { }
     }
 }
 
 function Read-TextFile {
     <# Чтение, которое не ссорится с записью: общий доступ на чтение/запись. #>
     param([string]$Path)
-    if (-not (Test-Path $Path)) { return '' }
+    if (-not $Path) { return '' }
+    if (-not [IO.File]::Exists($Path)) { return '' }
     try {
         $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
         try {
@@ -145,8 +148,9 @@ function Get-LogPath {
 }
 
 function Get-SessionSource {
-    if (Test-Path $SessionFile) {
-        try { return (Get-Content $SessionFile -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { }
+    $text = Read-TextFile $SessionFile
+    if ($text) {
+        try { return ($text | ConvertFrom-Json) } catch { }
     }
     return $null
 }
@@ -163,8 +167,9 @@ function Log {
 
 # ----------------------------------------------------------------- config ----
 function Load-Config {
-    if (-not (Test-Path $ConfigPath)) { return $null }
-    try { return Get-Content $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return $null }
+    $text = Read-TextFile $ConfigPath
+    if (-not $text) { return $null }
+    try { return $text | ConvertFrom-Json } catch { return $null }
 }
 
 function Save-Config($cfg) {
@@ -188,9 +193,10 @@ function Get-SupabaseCfg {
     $repoRoot = Get-RepoDirOf
     foreach ($name in @('config\supabase.public.json', 'config\supabase.json')) {
         $p = Join-Path $repoRoot $name
-        if (-not (Test-Path $p)) { continue }
+        $text = Read-TextFile $p
+        if (-not $text) { continue }
         try {
-            $c = Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json
+            $c = $text | ConvertFrom-Json
             if ($c.url -and $c.key) { return $c }
         } catch { }
     }
@@ -426,6 +432,7 @@ function Get-Sha256Hex {
 
 function Get-LegacyDirs {
     <# Каталоги прошлых версий моста - из bridge/legacy.json (данные, не код). #>
+    if (-not $HereDir) { return @() }
     $path = Join-Path $HereDir 'legacy.json'
     if (-not (Test-Path $path)) { return @() }
     try {
@@ -439,8 +446,9 @@ function Get-LegacyConfig {
        после переезда на новый каталог конфига. #>
     foreach ($dir in @(Get-LegacyDirs)) {
         $path = Join-Path $dir 'config.json'
-        if (-not (Test-Path $path)) { continue }
-        try { return (Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { }
+        $text = Read-TextFile $path
+        if (-not $text) { continue }
+        try { return ($text | ConvertFrom-Json) } catch { }
     }
     return $null
 }
@@ -471,8 +479,11 @@ function Get-AllTokens {
         $paths += (Join-Path $dir 'agent.token')
         $paths += (Join-Path $dir 'channel.token')
     }
-    $paths += (Join-Path (Get-RepoDirOf) 'config\channel.token')
-    $paths += (Join-Path (Get-RepoDirOf) 'config\agent.token')
+    $repoRoot = Get-RepoDirOf
+    if ($repoRoot) {
+        $paths += (Join-Path $repoRoot 'config\channel.token')
+        $paths += (Join-Path $repoRoot 'config\agent.token')
+    }
     foreach ($p in $paths) {
         $t = (Read-TextFile $p).Trim()
         if ($t -and $t.Length -ge 32 -and -not ($out -contains $t)) { $out += $t }
@@ -494,18 +505,10 @@ function Get-AgentToken {
         $t = (Get-Content $shared -Raw -ErrorAction SilentlyContinue)
         if ($t -and $t.Trim().Length -ge 32) { return $t.Trim() }
     }
-    $path = Join-Path $BridgeHome 'channel.token'
-    $t = Read-TextFile $path
+    $t = Read-TextFile (Join-Path $BridgeHome 'channel.token')
     if ($t -and $t.Trim()) { return $t.Trim() }
-    # токен прошлых версий моста
-    foreach ($dir in @(Get-LegacyDirs) + @((Join-Path (Get-RepoDirOf) 'config'))) {
-        foreach ($name in @('channel.token', 'agent.token')) {
-            $old = Join-Path $dir $name
-            if (-not (Test-Path $old)) { continue }
-            $t = (Get-Content $old -Raw -ErrorAction SilentlyContinue)
-            if ($t -and $t.Trim().Length -ge 32) { return $t.Trim() }
-        }
-    }
+    # токен прошлых версий моста и общий файл в рабочей копии
+    foreach ($t in @(Get-AllTokens)) { return $t }
     $legacy = Get-LegacyConfig
     if ($legacy -and $legacy.agent_token) { return [string]$legacy.agent_token }
     return ''
@@ -536,7 +539,7 @@ function Grant-CurrentUser {
     if (-not (Test-Path $Path)) { return }
     $sid = Get-CurrentUserSid
     if ($sid) {
-        try { & icacls $Path /grant:r "*$sid:(F)" 2>&1 | Out-Null; return } catch { }
+        try { & icacls $Path /grant:r "*${sid}:(F)" 2>&1 | Out-Null; return } catch { }
     }
     $who = if ($env:USERDOMAIN) { "$($env:USERDOMAIN)\$($env:USERNAME)" } else { $env:USERNAME }
     try { & icacls $Path /grant:r "${who}:(F)" 2>&1 | Out-Null } catch { }
@@ -563,9 +566,9 @@ function Repair-BridgeHome {
         $null = Set-OwnerCurrentUser $BridgeHome
         Grant-CurrentUser $BridgeHome
         $sid = Get-CurrentUserSid
-        if ($sid) { & icacls $BridgeHome /grant:r "*$sid:(OI)(CI)F" /T /C 2>&1 | Out-Null }
+        if ($sid) { & icacls $BridgeHome /grant:r "*${sid}:(OI)(CI)F" /T /C 2>&1 | Out-Null }
         foreach ($f in @(Get-ChildItem $BridgeHome -File -Force -Recurse -ErrorAction SilentlyContinue)) {
-            try { if ($f.Attributes -band [IO.FileAttributes]::Hidden) { $f.Attributes = 'Normal' } } catch { }
+            try { [IO.File]::SetAttributes($f.FullName, [IO.FileAttributes]::Normal) } catch { }
             $null = Set-OwnerCurrentUser $f.FullName
             Grant-CurrentUser $f.FullName
         }
@@ -574,6 +577,10 @@ function Repair-BridgeHome {
 }
 
 function Test-BridgeHomeWritable {
+    if (-not $BridgeHome) { return $false }
+    if (-not (Test-Path $BridgeHome)) {
+        try { New-Item -ItemType Directory -Path $BridgeHome -Force | Out-Null } catch { return $false }
+    }
     $probe = Join-Path $BridgeHome '.write_test'
     try {
         Write-TextFile -Path $probe -Text 'ok'
@@ -957,8 +964,9 @@ function Invoke-GitHubPoll {
     if ($files -isnot [array]) { return @() }
     $seenPath = Join-Path $BridgeHome 'seen.json'
     $seen = @{}
-    if (Test-Path $seenPath) {
-        try { (Get-Content $seenPath -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $seen[$_.Name] = $true } } catch { }
+    $seenText = Read-TextFile $seenPath
+    if ($seenText) {
+        try { ($seenText | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $seen[$_.Name] = $true } } catch { }
     }
     $pending = @($files | Where-Object { $_.name -like '*.json' -and -not $seen[$_.name] })
     foreach ($f in $pending) {

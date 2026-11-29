@@ -57,6 +57,28 @@ SHADOW_ALLOW = {
 }
 
 
+DRIVE_TRAP = re.compile(r'\$([A-Za-z_][A-Za-z0-9_]*):(?![:\\])')
+DRIVE_SAFE = {'env', 'script', 'global', 'local', 'private', 'function', 'variable', 'using',
+              'scope', 'alias', 'args', 'input', 'this', 'psitem', 'error', 'host'}
+
+
+def check_drive_trap(path: str) -> list[str]:
+    """PowerShell читает `$name:` как переменную с именем диска (`$env:`, `$script:`).
+
+    Именно так падал мост: `"*$sid:(F)"` -> InvalidVariableReferenceWithDrive.
+    Спасает `${name}:`. Ловим все имена, кроме известных областей видимости.
+    """
+    problems = []
+    text = open(path, encoding='utf-8-sig').read()
+    for i, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith('#'):
+            continue
+        for m in DRIVE_TRAP.finditer(line):
+            if m.group(1).lower() not in DRIVE_SAFE:
+                problems.append(f"{i}: ${m.group(1)}: - двоеточие читается как имя диска, нужно ${{{m.group(1)}}}:")
+    return problems
+
+
 def check_shadowing(path: str) -> list[str]:
     """PowerShell нечувствителен к регистру: `$repo = <путь>` затирает параметр $Repo.
 
@@ -80,7 +102,7 @@ def check_shadowing(path: str) -> list[str]:
 def main(argv: list[str]) -> int:
     failed = 0
     for path in argv:
-        problems = check(path) + check_shadowing(path)
+        problems = check(path) + check_shadowing(path) + check_drive_trap(path)
         if problems:
             failed += 1
             print(f'== {path}')
