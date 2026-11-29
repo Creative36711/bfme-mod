@@ -1,0 +1,28 @@
+{
+  "id": "001-inventory",
+  "note": "Что реально лежит на ПК: папка игры, .big файлы, тулчейн, текущие map.ini/map.str. Только чтение.",
+  "steps": [
+    {
+      "action": "ps",
+      "code": "'--- disk ---'; Get-PSDrive -PSProvider FileSystem | Select-Object Name,@{n='GB free';e={[math]::Round($_.Free/1GB,1)}} | Format-Table -AutoSize | Out-String; '--- game ---'; if (Test-Path 'C:\\RotWK') { Get-ChildItem 'C:\\RotWK' | Select-Object Mode,Name,Length | Format-Table -AutoSize | Out-String } else { 'C:\\RotWK НЕ найден' }"
+    },
+    {
+      "action": "ps",
+      "code": "'--- big files ---'; Get-ChildItem 'C:\\RotWK' -Recurse -Include *.big -ErrorAction SilentlyContinue | Select-Object FullName,@{n='MB';e={[math]::Round($_.Length/1MB,1)}} | Sort-Object FullName | Format-Table -AutoSize | Out-String"
+    },
+    {
+      "action": "ps",
+      "code": "'--- tools ---'; foreach ($t in @('python','py','git','7z','tar')) { $c = Get-Command $t -ErrorAction SilentlyContinue; if ($c) { $v = (& cmd /c \"$t --version 2>&1\" | Select-Object -First 1); \"$t : $v\" } else { \"$t : нет\" } }"
+    },
+    {
+      "action": "ps",
+      "code": "'--- map files ---'; $d = 'C:\\Users\\Creative\\AppData\\Roaming\\My Rise of the Witch-king Files\\Maps\\helms deep ai'; if (Test-Path $d) { Get-ChildItem $d | Select-Object Name,Length,LastWriteTime | Format-Table -AutoSize | Out-String } else { \"нет папки $d\" }"
+    },
+    {
+      "action": "ini_read",
+      "map_dir": "C:\\Users\\Creative\\AppData\\Roaming\\My Rise of the Witch-king Files\\Maps\\helms deep ai",
+      "file": "map.ini",
+      "head": 200
+    }
+  ]
+}

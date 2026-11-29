@@ -1,49 +1,54 @@
 # bfme-mod
 
-Карта для **The Battle for Middle-earth II**: ассеты, скрипты сборки и мост,
-который позволяет удалённо управлять сборкой на Windows-ПК из песочницы.
+Модификация готовой карты для **The Battle for Middle-earth II: Rise of the Witch-king**
+(карта `helms deep ai`) через `map.ini` и `map.str` — плюс мост, который позволяет
+править её из песочницы на твоём ПК.
 
-## Как это устроено
+## Как это работает
 
 ```
- GitHub (этот репозиторий)
-   ```
-   agent/cmd/*.json      ← команды, которые пишет агент в песочнице
-   agent/results/*.json  ← вывод с ПК (ветка agent-results)
-   ```
-          ▲                         │
-          │                    bfme-agent.ps1  (твой ПК)
-          │                         │
-    агент в песочнице          PowerShell / python / git
+   песочница (я)                        твой ПК                     git
+┌──────────────────┐   agent/cmd/*.json   ┌──────────────────┐
+│ manifest.json    │ ───────────────────► │ bfme-agent.ps1   │◄──────┐
+│ (источник истины)│                      │   └ mapkit sync  │       │
+└──────────────────┘ ◄─────────────────── │ map.ini/map.str  │  maps/helms-deep/
+                        agent/results     └──────────────────┘
 ```
 
-Песочница не имеет прямого доступа к твоему ПК, поэтому:
-
-1. **GitHub** — транспорт команд и результатов (`agent/`).
-2. **Supabase** — задумывался как второй канал и хранилище метаданных карты
-   (`db/schema.sql`). Коннектор сейчас отдаёт 401 — нужно переавторизовать.
-3. **Windows UI Automation** — резервный путь для приложений, у которых нет CLI
-   (например, WorldBuilder), когда дойдём до правки карты в редакторе.
+Источник истины — **манифест в git**, а `map.ini` на диске это артефакт,
+который приводится к манифесту командой `sync`. Идемпотентно, с бэкапами и
+линтером.
 
 ## Быстрый старт
 
-```powershell
-# 1. токен: fine-grained, только этот репозиторий, Contents: read/write
-#    https://github.com/settings/personal-access-tokens/new
-# 2. одна команда на ПК:
-irm https://raw.githubusercontent.com/Creative36711/bfme-mod/arena/2c72f09e-bfme-mod/agent/bootstrap.ps1 -OutFile "$env:TEMP\bfme-bootstrap.ps1"
-powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\bfme-bootstrap.ps1"
+```
+install.bat     ← один раз: спросит папку карты и токен GitHub
+run.bat         ← агент в фоне
+sync.bat        ← применить правки из git к карте
 ```
 
-Подробности — `agent/README.md`.
+Подробности: [`agent/README.md`](agent/README.md).
+
+## Что внутри
+
+| путь | что |
+|---|---|
+| `agent/` | агент для ПК, установщик, `run.bat` / `sync.bat` |
+| `agent/cmd/` | очередь команд для агента |
+| `maps/helms-deep/` | манифесты карты: `map.manifest.json`, `str.manifest.json` |
+| `tools/mapini/` | `sageini` (парсер/линтер Sage INI) + `mapkit` CLI, 17 тестов |
+| `docs/map-ini.md` | что можно/нельзя в `map.ini`, какие ошибки игра глотает молча |
+| `db/schema.sql` | схема Supabase для журнала задач и артефактов сборки |
 
 ## Статус
 
 | блок | состояние |
 |---|---|
-| транспорт GitHub (агент ↔ песочница) | готов, ждёт запуска на ПК |
-| self test (запись в `agent-results`) | готов |
-| инвентаризация тулчейна BFME | команда в очереди (`agent/cmd/001`) |
-| Supabase-коннектор | **401 — нужна переавторизация** |
-| схема БД моста | `db/schema.sql`, не применена |
-| первая карта | не начата |
+| транспорт команд/результатов (GitHub) | готов |
+| агент + установщик в один клик | готов (ждёт прогона на ПК) |
+| парсер/линтер map.ini, map.str | готов, 17 тестов |
+| манифест → map.ini (идемпотентно, с бэкапами) | готов, проверено на копии |
+| Supabase `bfme-bridge` (eu-central-1) | схема создана, канал пока не используется |
+| инвентаризация ПК (папка игры, `.big`) | команда `agent/cmd/001-inventory.json` в очереди |
+| каталог объектов игры из `C:\RotWK` | ждёт распакованных INI (FinalBIG) |
+| первые правки карты | ждут твоих приоритетов |

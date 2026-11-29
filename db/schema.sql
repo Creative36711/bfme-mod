@@ -5,8 +5,9 @@
 -- Эта схема нужна, как только Supabase-коннектор оживёт: он даст нормальный
 -- двусторонний канал без кэша CDN и без коммитов на каждый чих.
 --
--- Применять через: create_migration / execute_query в коннекторе Supabase
--- либо psql -f db/schema.sql.
+-- УЖЕ ПРИМЕНЕНО к проекту bfme-bridge (ref exkecvzxmlqkerrgngfp, eu-central-1).
+-- Этот файл — документация и способ пересоздать схему на чистом проекте:
+-- create_migration / execute_query в коннекторе Supabase либо psql -f db/schema.sql.
 -- ============================================================================
 
 create extension if not exists "pgcrypto";
@@ -88,6 +89,9 @@ as $$
      )
     returning *;
 $$;
+
+-- Захват задачи по хосту -------------------------------------------------------------
+grant execute on function claim_task(text) to service_role;
 
 -- RLS: всё закрыто, доступ только сервисным ключом агента --------------------------
 alter table agent_hosts   enable row level security;

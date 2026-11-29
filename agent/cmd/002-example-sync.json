@@ -1,0 +1,12 @@
+{
+  "id": "002-example-sync",
+  "note": "Пример: применить манифест helms-deep к карте. Ничего не меняет, если файл уже совпадает. pull=true — сначала git pull в рабочей копии.",
+  "steps": [
+    {
+      "action": "sync",
+      "map_name": "helms-deep",
+      "pull": true,
+      "dry_run": true
+    }
+  ]
+}
