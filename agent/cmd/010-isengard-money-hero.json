@@ -7,7 +7,7 @@
     },
     {
       "action": "ps",
-      "code": "$r = Join-Path $env:USERPROFILE 'bfme-mod'; if (-not (Test-Path $r)) { $r = 'C:\\Projects\\bfme-mod' }; & python (Join-Path $r 'tools\\mapini\\faction_patch.py') --faction FactionIsengard --start-money 4000 --drop-hero IsengardSaruman 2>&1 | Out-String"
+      "code": "$r = Join-Path $env:USERPROFILE 'bfme-mod'; if (-not (Test-Path $r)) { $r = 'C:\\Projects\\bfme-mod' }; & python (Join-Path $r 'tools\\mapini\\faction_patch.py') --faction FactionIsengard --start-money 4000 --drop-hero IsengardSaruman --write 2>&1 | Out-String"
     },
     {
       "action": "lint"
